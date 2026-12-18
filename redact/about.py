@@ -22,21 +22,33 @@ import sys
 from typing import List
 
 AUTHOR = "lockingxp"
-COPYRIGHT = "© 2026 不动脱敏。内部使用，保留所有权利。"
+COPYRIGHT = "© 2026 走马楼。内部使用，保留所有权利。"
 
 # @pack-docs-begin@
 README_DOC = r"""
-# 不动脱敏 Acala
+# 走马楼 Zoumalou
 
-中文文档**批量脱敏工具**（英文名 Acala），面向案卷、合同、公文的去标识化处理。支持 **CLI / 桌面 GUI / 浏览器网页** 三种入口，默认**完全离线**，不依赖 Word / WPS / LibreOffice 等外部软件。
+中文文档**批量脱敏工具**（英文名 Zoumalou），面向案卷、合同、公文的去标识化处理。支持 **CLI / 桌面 GUI / 浏览器网页** 三种入口，默认**完全离线**，不依赖 Word / WPS / LibreOffice 等外部软件。
+
+## 关于名字
+
+**走马楼，本是「案卷」的名字。** 1996 年长沙走马楼出土十余万枚三国孙吴简牍——迄今规模最大的古代文书档案群，户籍、契约、司法文书俱全，堪称最早的案卷。本工具从事案卷与公文的去标识化，取「文书治理，一脉相承」之意。
+
+走马楼亦为江南民居中环天井而建、可骑马回环而行的楼层，取「四通八达、遍览无余」——即全篇扫描、不留死角的检测形态。
+
+英文名 **Zoumalou** 即音译。
+
+## English
+
+**Zoumalou** (走马楼 — named after the Zoumalou bamboo slips, China's largest excavated cache of ancient legal documents) is a **fully-offline batch redaction tool** for Chinese legal documents. It de-identifies case files, contracts and official documents across **31 formats** (DOCX, PDF, XLSX, PPTX, images, OFD, EML, SQLite, ...), replacing sensitive spans with **reversible pseudonyms** backed by an encrypted mapping table. Detection combines rules, dictionaries and jieba-based NER — **no cloud calls, no external office suites required**. Ships as CLI, desktop GUI and a local web UI.
 
 核心特点：
 
 - **真脱敏**：清除原文并重排，而非只叠遮罩层；
-- **三层识别**：规则 + 词典 + jieba 分词 NER（MIT，纯本地），可关闭；
+- **三层识别**：规则 + 词典 + jieba 分词 NER（MIT，纯本地），可关闭。识别档位：词典层零依赖；jieba 可选（MIT，随依赖安装）；另存 ner_onnx.py ONNX 重路径（需额外依赖、模型经 HF_ENDPOINT 下载，**默认不启用**——默认档零网络，ONNX 档仅在显式配置且完成下载后可用）；
 - **跨文件一致**：同一批内同原文同假名；批次间默认随机，防止一张映射表被长期反推（可在高级选项关闭，退回确定性）；
 - **可逆还原**：假名模式凭加密映射表还原原文，供内部核对；
-- **闭环审计**：原文残留扫描 + 引擎重扫描，确认产物真的干净；
+- **闭环审计**：原文残留扫描（需生成映射表；默认口径不生成，见 r93）+ 引擎重扫描，辅助检出残留——**不等于保证干净**，脱敏稿对外提供须人工复核；
 - **人工复核**：低置信度命中单独列出；
 - **AI 回稿回填**：把 AI 返回的含假名文本换回原文，本地内存处理。
 
@@ -48,22 +60,23 @@ README_DOC = r"""
 # 安装（Python 环境）
 pip install -r requirements.txt
 pip install -r requirements-ai.txt   # 可选：jieba 分词 NER + OCR
+  # 注：OCR 模型在源码运行时首次使用会下载约 15MB（走 HF_ENDPOINT，默认 hf-mirror）；桌面发行版已内置模型，无任何下载
 
 python main.py gui                    # 桌面界面
 python main.py web                    # 网页界面（浏览器 127.0.0.1:8723）
 python main.py redact -i "D:\案卷\2026张三案"    # 命令行
 ```
 
-无 Python 的机器：在构建机上跑一次 `build.bat`，把生成的 `dist\不动脱敏\` 整个文件夹拷过去即可，目标机免环境、免联网。
+无 Python 的机器：在构建机上跑一次 `build.bat`，把生成的 `dist\走马楼\` 整个文件夹拷过去即可，目标机免环境、免联网。
 
 产出目录版结构：
 
 ```
-dist\不动脱敏\
-├─ 不动脱敏.exe              薄启动器
+dist\走马楼\
+├─ 走马楼.exe              薄启动器
 ├─ app\redact\               业务源码（更新补丁只覆盖这里）
 ├─ _internal\                第三方依赖 + OCR 模型 + VC++ 运行库
-└─ 不动脱敏_GUI.bat / 不动脱敏_CLI.bat
+└─ 走马楼_GUI.bat / 走马楼_CLI.bat
 ```
 
 > 目录模式启动快、可增量更新；单文件模式会把几百 MB 模型压进一个 exe，启动慢且无法增量更新。
@@ -152,7 +165,7 @@ dist\不动脱敏\
 
 ### 3.1 桌面 GUI
 
-双击 `不动脱敏_GUI.bat`，或把文件/文件夹**拖到 bat 上**。有「脱敏 / 还原 / 审计 / 复核 / 关于」五个标签页，支持拖放添加、策略与类型勾选、OCR/NER 开关、进度显示、按映射表还原。高级开关集中在「高级选项…」对话框。
+双击 `走马楼_GUI.bat`，或把文件/文件夹**拖到 bat 上**。有「脱敏 / 还原 / 审计 / 复核 / 关于」五个标签页，支持拖放添加、策略与类型勾选、OCR/NER 开关、进度显示、按映射表还原。高级开关集中在「高级选项…」对话框。
 
 > 「实体类型」面板默认折叠，展开后**全部 42 类实体一举可勾选**
 > （含驾驶证号、纳税人识别号、MAC 地址等边缘证件类型），面板内自适应滚动、不撑视口；折叠时标题显示「已启用 N/42」。
@@ -204,7 +217,7 @@ python main.py web --port 9000 --no-browser
 ### 脱敏 → 审计 → 还原
 
 1. **脱敏**：按上面任一入口执行，产出 `_脱敏` 目录 + `脱敏映射表.map`（如开启）+ `脱敏报告.txt`。
-2. **审计**：`python main.py audit -i "<脱敏输出根>"`，退出码 0 表示无真泄漏、无重扫描遗漏。GUI 用第三个标签页。
+2. **审计**：`python main.py audit -i "<脱敏输出根>"`——退出码 0 表示**已启用的检查项无命中**（默认不生成映射表时原文串残留扫描不可用，不等于绝对无泄漏）。GUI 用第三个标签页。
 3. **还原**（仅假名模式、内部核对）：
    `python main.py restore -i "<脱敏文件或目录>" -m "脱敏映射表.map" -p <密码>`
    PDF 仅 `clean`+`pseudonym` 可还原；mask/raster/图片/扫描件不可逆。
@@ -231,6 +244,8 @@ python main.py web --port 9000 --no-browser
 | 单个文件 | 与源文件同目录 | `原名_脱敏.扩展名` |
 
 重复运行自动排除输出目录与上一轮产物，不会自我嵌套或二次脱敏。
+
+**文件名默认同样脱敏**（ 中的「原名」经假名映射，人名/机构案卷名不会出现在输出文件名里； 可关）。
 
 ### PDF 三种模式
 
@@ -305,12 +320,90 @@ CLI 子命令：`gui` `web` `redact` `restore` `audit` `pseudonym-check` `confli
 更多架构细节见 [ARCHITECTURE.md](ARCHITECTURE.md)。"""
 
 WHATSNEW_DOC = r"""
-# 不动脱敏 —— 更新记录（What's New）
+# 走马楼 —— 更新记录（What's New）
 
 > 只记**功能改动**（新特性 / 行为变化 / 影响用户的 bug 修复）；零改动轮（速度审计、
 > 压测、搜索调研）与纯清理 / 纯测试内容不记。背景、根因与实测数据见项目迭代日志。
 > 版本号规则：`1.0.<修订号>-<日期>`，修订号只增不减；个别修订号可能无功能条目
 > （属零改动轮，不在此罗列）。
+
+## v1.0.333-20261218（r955）
+
+- 英文机构名补召+简称括注：RE_ORG_EN 尾缀/描述词锚（raw 通道+地名守卫，公开大学/泛词误伤裁剪）、（下称X）简称括注 ORG 高分登记——blind3 ORG 55→34、总泄漏 14.7%→13.2%、误伤 61→62，CLUENER 逐位一致
+
+
+## v1.0.332-20261218（r953）
+
+- 英文/拼音人名补召+中文昵称扩展：名表三批扩充、bare 双词短姓、Ms/Sr 称谓补齐、阿/晓 前缀与主任/总监/律/法官称谓、删说话人冒号后断言——blind3 泄漏 24.6%→13.8%、PERSON 216→71、误伤 65→61，CLUENER 逐位一致
+
+
+## v1.0.331-20261218（r952）
+
+- 协作定版落地：GUI 标题走马楼·文书脱敏 v版本（交接文档第十一节）
+
+
+## v1.0.330-20261218（r951）
+
+- J951 压测轮：known-org 召回重叠/包含查询平方复杂度修复——dense 吞吐 31.8→497KB/s（15.6 倍）、mixed 69.4→829KB/s（12 倍），AB/BA+digest 硬断言三场景掩码产物逐位一致，blind3/CLUENER 冻结值零变化
+
+
+## v1.0.329-20261218（r950）
+
+- J950 审计轮：r943~949 变更面四项缺陷修复——ReDoS 无上限重复组、COMMON_WORDS 补「双方」、仲裁跨类型包含收敛（EMAIL 泄漏+误伤 -5）、工单号 18 位让位条件收紧（案卷 LONG-NUM 4→0）——blind3 泄漏 25.42→25.35、误伤 70→65、CLUENER 逐位一致
+
+
+## v1.0.328-20261218（r949）
+
+- J-0332 借鉴项 10/11：ACCOUNT 编号族二批+SECRET 密码/密钥/验证码族——blind3 泄漏 30.55→25.42（-5.13 点），ACCOUNT 40→12、SECRET 41 全清，误伤 70 持平，CLUENER 逐位一致
+
+
+## v1.0.327-20261218（r948）
+
+- J-0332 借鉴项 9：编号族二批——USCC 胶标签修复+IBAN——blind3 泄漏 32.01→30.55（-1.46 点），USCC 12→0、IBAN 7→0 全清，CLUENER 逐位一致
+
+
+## v1.0.326-20261218（r947）
+
+- J-0332 借鉴项 8：ORG 误伤治理——公开机构白名单（监管/政务类，三轮实测收窄）+叙述动词前导+业务单据词守卫——blind3 误伤 157→71（-55%），泄漏 32.01 持平，CLUENER 逐位一致
+
+
+## v1.0.325-20261218（r946）
+
+- J-0332 借鉴项 4/5：ID_NO 编号族（病历号/工号/合同编号等 40+ 标签）+HOST 内网主机名——blind3 泄漏 38.32%→32.01%，HOST -44 条、ID_NO -41 条，误伤持平
+
+
+## v1.0.324-20261218（r945）
+
+- J-0332 借鉴项 3：英文名双规则（Veil 角色 cue+200 名表裸单名/中英混合）+昵称 lookbehind 放宽（停用词全量枚举）——blind3 泄漏 43.59%→38.32%，PERSON -72 条，误伤 -3
+
+
+## v1.0.323-20261217（r944）
+
+- J-0332 借鉴项 2：昵称/称呼形态（老李/小张/王总/李姐+括号全名联动）——blind3 泄漏 47.69%→43.59%，PERSON -56 条，误伤 -2
+
+
+## v1.0.322-20261217（r943）
+
+- J-0321 第 2 批：机构/地址后处理族迁出 rules_postprocess.py（rules.py 2226→1510 行），顺带修复 strict_addr_trim 开关快照失效
+- J-0332 首批：人名上下文词表跨域扩充（45→85 词，Veil 借鉴）+私网 IP 直抓——blind3 泄漏 50.4%→47.7%，IP 漏 36→1，误伤 +1 净收益 40:1
+
+
+## v1.0.321-20261217（r942）
+
+- J-0330 同文同值修复：geo 假名统一 f(plain)——门牌形态/机构形态/纯区划三分判定+plain→值缓存，ADDRESS/ORG 跨类型假名一致（第三份外部评审 D2）；锁值更新 1 处（光明居委会）。
+- J-0321 第 1 批：校验函数族迁出 validators.py（rules.py 转发 re-export 零破坏）。全量 4371/3/18（324s，3 失败均环境常态，代码回归 0）。
+
+
+## v1.0.320-20261217（r941）
+
+- fast 层膨胀治理+COM 僵尸修复：test_r473 占 fast 层 79.6%（.doc COM 转换在装 WPS 机器上两次各撞 120s 超时）——修复 _run_worker 泄漏（Job Object+无窗口 Office 进程清理，实测单日 52 个 wps.exe 僵尸/5.6GB 内存归零）；r473 下沉 heavy，fast 层 265s→35s。
+- 审计证据链三件套：audit.json 加 confidence 字段与自动降 P2 机检门（_audit_gate.py）；manifest 加规则集/运行配置/语料三类 integrity 哈希；无人值守 Grace 预算护栏。GitHub 可见度：README 英文摘要+topics+description。
+
+
+## v1.0.319-20261217（r939）
+
+- 品牌更名：不动脱敏/Acala → 走马楼/Zoumalou（走马楼吴简：中国最大古代司法文书档案；GitHub/PyPI/商业品牌三重零占用）。GUI/CLI/网页/关于页/文档/exe 与 bat 文件名全量统一。
+- 兼容处理：证据包 schema 标识 zoumalou.* 并保留 acala.* 旧包校验；补丁产物前缀 走马楼_补丁_*（云端旧节点双前缀兼容）；环境变量 ACALA_* → ZOUMALOU_*。
 
 ## v1.0.318-20261215（图表缓存数据脱敏 · 2026-12-15 08:30:00）
 
@@ -1540,7 +1633,7 @@ def summary_text(version: str = "") -> str:
     """
     from .dep_audit import read_onnx_status, read_pdfium_status, read_pth_exec_status
 
-    title = "不动脱敏"
+    title = "走马楼"
     if version:
         title = f"{title}  v{version}"
     return "\n".join((

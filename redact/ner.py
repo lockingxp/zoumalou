@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+import warnings
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .dictionary import (
@@ -162,6 +163,20 @@ class DictionaryNER:
 _SEG_LOOKBACK = 32
 
 
+def _drop_digit_addresses(spans: List[Tuple[str, int, int]],
+                          folded: str) -> List[Tuple[str, int, int]]:
+    """r953 审计：丢弃纯数字 ADDRESS 候选。
+
+    tagger 偶发把裸数字（「违法所得420元」的 420）标成 address，假名走
+    地名池产出「违法所得滨海城元」类错型替换。中文地址不可能全是数字——
+    规则路 _addr_re 需行政/街巷后缀天然无此问题，此处只挡 tagger 路。
+    """
+    return [
+        (t, s, e) for t, s, e in spans
+        if not (t == "ADDRESS" and folded[s:e].isdigit())
+    ]
+
+
 def _segments_outside(total: int,
                       exclude: Optional[Sequence[Tuple[int, int]]],
                       buffer: int = _SEG_LOOKBACK
@@ -217,7 +232,7 @@ def _configure_jieba_cache():
         import jieba
 
         _JIEBA_CACHE_FILE = os.path.join(
-            tempfile.gettempdir(), "acala_jieba_prefix.cache")
+            tempfile.gettempdir(), "zoumalou_jieba_prefix.cache")
         jieba.dt.cache_file = _JIEBA_CACHE_FILE
 
         def _cleanup():
@@ -524,20 +539,39 @@ def get_ner(mode: str = "auto", logger=None, model_dir: Optional[str] = None):
             ner = None
         else:
             backends = []
+            _last_fail: dict = {}
             for p in parts:
                 if p == "dict":
                     backends.append(_build_single("dict", logger, model_dir))
                     continue
                 try:
                     b = _build_single(p, logger, model_dir)
-                except Exception:
+                except Exception as _exc:
+                    # r940：记录最后失败原因——J-0318 降级告警须区分
+                    # 「模型文件缺失」与「onnxruntime/tokenizers 运行时
+                    # 未安装」（后者装包即修，文案原先一律归因模型）。
+                    _last_fail[p] = str(_exc)
                     if logger:
-                        logger(f"中文 NER：{p} 后端不可用，已跳过")
+                        logger(f"中文 NER：{p} 后端不可用（{_exc}），已跳过")
                     continue
                 if b is not None:
                     backends.append(b)
             if not backends:
                 backends.append(DictionaryNER())
+            # J-0318（J-0316 评测发现）：max_recall 档 tagger 模型缺失时
+            # 静默降级为 jieba+dict——用户选「最高召回」实际得到与 auto
+            # 逐位一致的结果（CLUENER 实测两档数字相同）且无可见提示。
+            # 升级为 warnings + logger 双通道显式告警。
+            if (normalized == "max_recall"
+                    and not any(getattr(b, "name", "") == "zh_pii_tagger"
+                                for b in backends)):
+                _cause = _last_fail.get("zh_pii_tagger", "模型未安装")
+                _msg = (f"max_recall 档降级：zh-pii-tagger-35m 不可用"
+                        f"（{_cause}），本档实际等效于词典+jieba（与 auto "
+                        "相同）。该档的补召能力不生效，请知悉。")
+                if logger:
+                    logger(_msg)
+                warnings.warn(_msg, stacklevel=2)
             # engine 统一以 predict(exclude=…, exclude_strong=…) 调用，
             # 裸单后端签名不接受 exclude_strong，故始终用 CompositeNER 包装。
             ner = CompositeNER(backends, logger=logger)
@@ -701,5 +735,11 @@ class ZhPiiTagger:
                 (t, s, e) for t, s, e in spans
                 if not any(s < ee and e > ss for ss, ee in exclude)
             ]
+
+        # r953 审计：tagger 偶发把裸数字（「违法所得420元」的 420）标成
+        # address，假名走地名池产出「违法所得滨海城元」类错型替换——
+        # 中文地址不可能全是数字，纯数字 ADDRESS 一律丢弃（规则路
+        # _addr_re 需行政/街巷后缀，天然无此问题）。
+        spans = _drop_digit_addresses(spans, folded)
 
         return [(t, s, e, 1.0) for t, s, e in spans]

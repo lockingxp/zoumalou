@@ -24,6 +24,7 @@ from .config import RedactConfig, placeholder_label
 from .dictionary import (
     DEFAULT_WHITELIST,
     ORG_SUFFIXES,
+    FOREIGN_PLACE_NAMES_EN,
     surname_hidden_name,
 )
 from .textnorm import (
@@ -39,7 +40,8 @@ from .textnorm import (
 from .rules import (is_plausible_person_name, RE_SECURITY_CODE_BARE, RE_SECURITY_CODE_BOND,
                     RE_SECURITY_CODE_SUFFIXED, _BOND_CONTEXT_WORDS,
                     _ENTITY_PREFIX_NOISE_RE, _ORG_ROOM_NOISE_RE)
-from .public_figures import is_public_figure
+from .rules_person import SURNAMES as _CN_SURNAMES
+from .public_figures import is_public_figure, is_public_org
 from . import material, wordlist
 from .pseudonym import (  # noqa: F401
     _USCC_CHARSET,
@@ -149,6 +151,12 @@ _ORG_FRAG_WORD_BLOCK = frozenset((
     "价格认", "格认证", "格认定", "证中心", "证协助",
     # 泛称/超常用词（单键场景唯一性守卫放行后的兜底）
     "中国", "国家", "中央", "人民", "公用", "民营", "私营", "国有",
+    # r947（blind3 误伤治理）：通用叙述词混入 chunk 的裸片段误召——
+    # 「联系电话」「材料」「清单」等作为映射键子串被 2-gram LCS 召回
+    # 成 ORG（blind3 误伤 74 条主因）。均为高频业务词、无字号语义。
+    "电话", "联系", "联系电话", "材料", "清单", "序号", "争议", "建议",
+    "客户", "退款", "账户", "提交", "供应", "精密", "卫生", "劳动",
+    "上周", "诉讼", "最高", "管理", "诉讼费退",
 ))
 # 区划名（2 字简称形态；全称由 chunk 提取时的区划前缀剥离处理）：
 # 正文独立出现的行政区划属公开信息，不随字号传播（与产品「裸区划不脱」口径一致）。
@@ -258,16 +266,93 @@ _EN_TITLE_NAME_BLOCK = frozenset({
 _EN_TITLE_NAME_RE_RAW = re.compile(
     r"(?<![A-Za-z.])"
     r"(?:MRS|MISS|MS|DR|COLONEL|MAJOR|CAPTAIN|SIR|LORD|LADY"
-    r"|PROFESSOR|MADAM|SERGEANT|LIEUTENANT|BISHOP|REVEREND|MR"
+    r"|PROFESSOR|MADAM|SERGEANT|LIEUTENANT|BISHOP|REVEREND|MR|SR"
     r"|Mrs|Miss|Dr|Colonel|Major|Captain|Sir|Lord|Lady|Professor"
-    r"|Madam|Sergeant|Lieutenant|Bishop|Reverend|Mr)"
-    r"[.．]?\s+"
-    r"(?P<name>[A-Z][a-z]{2,20}|[A-Z]{3,20})(?![A-Za-z])"
+    # r953：Ms 缺失——原表只有全大写 MS 与 Mrs/Miss，Ms. Du/Qiu/Gao
+    # 类「Ms+短姓」全漏（blind3 实测零检出根因）。
+    r"|Madam|Sergeant|Lieutenant|Bishop|Reverend|Mr|Ms|Sr"
+    # r945（J-0332 借鉴项 3，源：Veil _EN_NAME_CUE）：角色/关系 cue——
+    # 金融（Borrower/Applicant/Account holder/Cardholder）、医疗
+    # （Patient/Pt/Guardian/Physician/Nurse）、法律（Plaintiff/
+    # Defendant/Petitioner/Respondent/Claimant/Witness/Counsel/
+    # Attorney）、通用（Client/Customer/Contact/Employee/Candidate/
+    # Manager/Author/Reviewer/Owner）。cue 后允许冒号或空格。
+    r"|Client|Customer|Borrower|Applicant|Patient|Pt|Guardian|Witness"
+    r"|Counsel|Attorney|Employee|Candidate|Manager|Contact|Author"
+    r"|Reviewer|Owner|Plaintiff|Defendant|Petitioner|Respondent"
+    r"|Claimant|Nurse|Physician)"
+    r"[:.．]?\s*"
+    # r953：name 组 {2,20}→{1,20}——Ms. Du/Ms. Gao 类短姓（2 字符）被
+    # {2,20}（小写计数）拒之门外，blind3 泄漏实证。
+    r"(?P<name>[A-Z][a-z]{1,20}|[A-Z]{3,20})(?![A-Za-z])"
     # r733：bare 二人名（r786 折叠通道漏「saidKevin」类无称谓真名）——raw 空格
     # 切词可靠；守卫：不跟第三个大写词（New York City/Harvard University
-    # 类多词专名防误召）、两词均 Title 大小写。
-    r"|(?<![A-Za-z.])(?P<bname>[A-Z][a-z]{3,20}\s+[A-Z][a-z]{3,20})"
+    # 类多词专名防误召）、两词均 Title 大小写。r953：{2,20}→{1,20}——
+    # Wu Hao/Li Na 类拼音短姓（W/L+1 小写）同形态。首词称谓/高频动词
+    # 负断言——「Ask Ms. Gu」类 bname 消费位置后 cue 路无法接管（finditer
+    # 不重叠），正则层排除让引擎前进到称谓处由 name 分支命中。
+    r"|(?<![A-Za-z.])(?!(?:Mr|Mrs|Ms|Miss|Dr|Sr|Prof|Professor|"
+    r"Ask|Call|Send|Sent|See|Tell|Meet|Give|Take|Get|Put|Let|Made|Make|"
+    r"Find|Want|Need|Know|Think|Say|Said|Confirm|Forward|Ping|Email)\b)"
+    r"(?P<bname>[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20})"
     r"(?![A-Za-z])(?!\s+[A-Z][a-z])"
+)
+
+# r945：英文常用名表（源：Veil _EN_FIRST 200 名，剔除 Wei/Ming 类拼音歧义名
+# 与 Tomas 类带变音符名）。裸单名形态（Kevin/Vivian/Lily 后跟小写词或标点，
+# bare 双词与称谓路均不接）与中英混合（Tony 王/Kevin 张）的解药。
+_EN_FIRST = (
+    "James John Robert Michael William David Richard Joseph Thomas Charles Christopher Daniel Matthew Anthony Mark "
+    "Donald Steven Paul Andrew Joshua Kenneth Kevin Brian George Timothy Ronald Edward Jason Jeffrey Ryan Jacob Gary "
+    "Nicholas Eric Jonathan Stephen Larry Justin Scott Brandon Benjamin Samuel Gregory Alexander Frank Patrick Raymond "
+    "Jack Dennis Jerry Tyler Aaron Jose Adam Nathan Henry Douglas Zachary Peter Kyle Ethan Walter Noah Jeremy Christian "
+    "Keith Roger Terry Gerald Harold Sean Austin Carl Arthur Lawrence Dylan Jesse Jordan Bryan Billy Joe Bruce Gabriel "
+    "Logan Albert Willie Alan Juan Wayne Elijah Randy Roy Vincent Ralph Eugene Russell Bobby Mason Philip Louis Marcus "
+    "Owen Theodore Carlos Luis Miguel Raj Arjun Rahul Omar Ali Ahmed Ivan Dmitri Lars Hans "
+    "Mary Patricia Jennifer Linda Elizabeth Barbara Susan Jessica Sarah Karen Lisa Nancy Betty Margaret Sandra Ashley "
+    "Kimberly Emily Donna Michelle Carol Amanda Dorothy Melissa Deborah Stephanie Rebecca Sharon Laura Cynthia Kathleen "
+    "Amy Angela Shirley Anna Brenda Pamela Emma Nicole Helen Samantha Katherine Christine Debra Rachel Carolyn Janet "
+    "Catherine Maria Heather Diane Ruth Julie Olivia Joyce Virginia Victoria Kelly Lauren Christina Joan Evelyn Judith "
+    "Megan Andrea Cheryl Hannah Jacqueline Martha Gloria Teresa Ann Sara Madison Frances Kathryn Janice Jean Abigail "
+    "Alice Judy Sophia Grace Denise Amber Doris Marilyn Danielle Beverly Isabella Theresa Diana Natalie Brittany "
+    "Charlotte Marie Kayla Alexis Lori Eleanor Nina Priya Elena Sofia Chloe Zoe Maya"
+    # r945：Veil 200 名表未收录、blind3 泄漏样例实证的高频名（Vivian/Lily/
+    # Tony）——名表须按泄漏样例持续补名（Veil 表同样不完整）。
+    " Tony Vivian Lily"
+    # r953（J953 大功能轮，blind3 泄漏 216 条 PERSON 形态统计驱动）：
+    # ①高频英文短名（Leo/Jess/Kev/Rui/Hana/Weiming/Sam/Cathy/Lucy/Tina/
+    #   Fang/Mike——blind3 finance 域裸单名主泄漏形态）；
+    # ②拼音音节名（Xiao/Lin/Na/Tao/Haitao/Zhao/Lei/Yu/Jie/Mei——Wu Tao/
+    #   Li Na/Liu Haitao/Zhao Lei/Fang Lin 类拼音双词的 first 侧；r945 曾
+    #   剔除 Wei/Ming 类拼音歧义名，但 blind3 实证大写拼音音节在英文语境
+    #   首现即人名，误伤面由 stop 表+尾断言兜底）。
+    " Leo Jess Kev Rui Hana Weiming Sam Cathy Lucy Tina Fang Mike"
+    " Xiao Lin Na Tao Haitao Zhao Lei Yu Jie Mei"
+    # r953 第 2 批（hr/legal/software 域泄漏实证）：Rita/Eva/Echo/Wendy/
+    # Lucas/Dalton/Sunny/Jay/Kelvin/Yuki/Lina/Fiona/Jo/Ada/Ben/Vivi/Dave/
+    # Amy/Dana/Isabel/Ravi/Tom + 拼音名 Ming/Yan/Ping/Bin/Wei/Yuting/
+    # Tianyi/Wenbo/Jiaqi/Jiaming/Jiawei/Dawei/Xiaoming/Xiaoling/
+    # Xiaochen/Qiaoyu/Mingzhe（拼音音节在英文语境首现即人名，同上口径）。
+    " Rita Eva Echo Wendy Lucas Dalton Sunny Jay Kelvin Yuki Lina Fiona"
+    " Jo Ada Ben Vivi Dave Amy Dana Isabel Ravi Tom"
+    " Ming Yan Ping Bin Wei Yuting Tianyi Wenbo Jiaqi Jiaming Jiawei"
+    " Dawei Xiaoming Xiaoling Xiaochen Qiaoyu Mingzhe"
+    # r953 第 3 批：拼音姓作名（Sun/Lao/Luo——Sun laoshi/Lao Liu/Luo ayi
+    # 类；大写 Sun 与 Sunday 缩写歧义由 stop 表 Sunday 不在场+尾断言兜底）
+    " Sun Lao Luo"
+)
+# 长名优先：防短名前缀截断（Christine vs Chris 类；本表无此歧义名，
+# 排序防御与 POSITION_WORDS r943 同口径）。
+_EN_FIRST_RE = "|".join(sorted(set(_EN_FIRST.split()), key=len, reverse=True))
+# 名表裸命中：first（必选）+ 可选中名缩写 + 可选尾词（英文姓或单个中文姓）。
+# 尾断言 (?![A-Za-z]) 防子串（Kevin 不吃 Kevinson）；尾词为中文姓时后界
+# 排除称谓字（「王总/李经理」的称谓尾不吞）——不能用 (?![一-龥])，
+# 「Tony 王要求」的动词尾会被误排（r945 实测）。
+_RE_EN_FIRST_RAW = re.compile(
+    r"(?<![A-Za-z.])(?P<first>" + _EN_FIRST_RE + r")"
+    r"(?:\s+(?P<mid>[A-Z]\.))?"
+    r"(?:\s+(?P<last>[A-Z][a-z]{1,20}|[一-龥](?![总经师姐哥妹律师医生教授老师])))?"
+    r"(?![A-Za-z])"
 )
 
 
@@ -339,6 +424,37 @@ def _drop_contained_fragments(cands: Sequence[Candidate]) -> List[Candidate]:
                 if end > max_end:
                     max_end = end
                     max_start = start
+    return [c for i, c in enumerate(cands) if i not in drop]
+
+
+def _drop_contained_cross_type(cands: Sequence[Candidate]) -> List[Candidate]:
+    """丢弃被**任意类型**更长候选严格包含的候选（J950 审计）。
+
+    背景：折叠胶连「sheettoic-secretariat@…」使 EMAIL 候选超长（吞并前后
+    词），其区间包含 IP_ADDR 命中——按分数仲裁 IP(0.9) 胜出、EMAIL(0.85)
+    整条丢弃 → GT 邮箱「ic-」前缀泄漏（blind3 EMAIL 1 条实测）。包含关系
+    下包含者覆盖面大，保它不会漏（under-mask 原则）；被包含者只是长候选
+    的子段，无独立信息量。等跨（同 span 跨类型竞争）不删——「不同分高分
+    优先」的既有仲裁语义由测试守卫，保持不变。与同类型版
+    _drop_contained_fragments（r412）同思路、跨类型推广。
+    """
+    if len(cands) < 2:
+        return list(cands)
+    items = sorted(((c.start, c.end, i) for i, c in enumerate(cands)),
+                   key=lambda x: (x[0], -x[1]))
+    drop: set = set()
+    max_end = -1
+    max_start = -1
+    for start, end, idx in items:
+        if start == max_start:
+            continue  # 同起点（等跨/头部对齐）：交回原分数仲裁
+        if end < max_end:
+            # 严格内含（起点在长者之内、终点在长者终点之前）——r488 实测
+            # 尾部对齐（end 相等，如 LICENSE_NO 与 CASE_NO 同实体类型竞争）
+            # 不算包含，须交回分数仲裁（0.9 胜 0.8），否则证号类型判错
+            drop.add(idx)
+            continue
+        max_end, max_start = end, start
     return [c for i, c in enumerate(cands) if i not in drop]
 
 
@@ -487,6 +603,11 @@ _EN_PERSON_STOP = frozenset({
     "Spoken", "Stand", "Stood", "Understand", "Understood", "Watch",
     "Watched", "Follow", "Followed", "Save", "Saved", "Remember",
     "Remembered", "Change", "Changed",
+    # r953：bare 双词放宽到 2 字符词后的新增守卫——St Louis 类地名缩写
+    # 与 2 字符虚词对（He Is/My Way 类）。
+    "St", "He", "We", "Me", "Us", "So", "No", "My", "Up", "Out", "Off",
+    "All", "Any", "Own", "Far", "Way", "Now", "Two", "One", "Six", "Ten",
+    "Id", "Ok", "Ah", "Oh", "Hi", "Yo", "Ha", "Aw", "Eh", "Hm",
     # r733：报刊/机构尾词——Wall Street Journal 类多词专名第二词误召
     "Street", "Journal", "Wall", "Square", "Avenue", "Road", "Park",
     "Center", "Centre", "Plaza", "Market", "Plaza", "Garden", "Tower",
@@ -498,6 +619,33 @@ _EN_PERSON_STOP = frozenset({
 # 不匹配（条目 Title 大小写、查询小写）致停用表整体失效（New York/It is
 # 类从未被挡）。查询统一走本镜像。
 _EN_PERSON_STOP_LOWER = frozenset(w.lower() for w in _EN_PERSON_STOP)
+
+# r953：bare 双词前导词豁免——称谓/角色词后跟双词人名（Agent Lily Chen）
+# 时，前导 Title 守卫（防 Greater London Authority 类链尾）会误杀真名。
+# 仅收称谓/角色词（大小写不敏感），普通词不豁免。
+_EN_ROLE_PRECEDERS_LOWER = frozenset(w.lower() for w in (
+    "Mr Mrs Ms Miss Dr Prof Sir Lady Lord Madam Agent Manager Supervisor "
+    "Director Officer Consultant Attorney Counsel Solicitor Barrister "
+    "Partner Principal Associate Intern Trainee Client Customer Patient "
+    "Employee Candidate Contact Author Reviewer Owner Witness Plaintiff "
+    "Defendant Petitioner Respondent Claimant Nurse Physician Surgeon "
+    "Attending Registrar UBO RM MD CEO CTO CFO COO VP Chairman President "
+    "Secretary Treasurer Auditor Examiner Assessor Adjudicator Mediator "
+    "Arbitrator Investigator Examiner Clerk Cashier Teller Underwriter "
+    "Broker Dealer Trader Analyst Economist Actuary Adjuster Appraiser "
+    "Notary Commissioner Inspector Marshal Sheriff Deputy Sergeant "
+    "Lieutenant Captain Colonel Major General Admiral Commander Pilot "
+    "Conductor Chef Barista Waiter receptionist Host Attendant Guide "
+    "Coach Instructor Professor Lecturer Tutor Teacher Principal "
+    "Counselor Therapist Pharmacist Dentist Veterinarian Therapist "
+    "Assistant Deputy Chief Head Lead Senior Junior Executive"
+).split())
+
+# r947：英文地名小写镜像（源 dictionary.FOREIGN_PLACE_NAMES_EN）——
+# Title 序列含地名即非人名（r786 守卫）。
+_EN_PLACE_NAMES_LOWER = frozenset(
+    w.lower() for w in FOREIGN_PLACE_NAMES_EN
+)
 
 
 # 强结构类型：格式固定、内容确定，里面不可能藏人名。
@@ -574,6 +722,16 @@ class RedactionEngine:
         from . import rules as _rules
         _rules.configure_noise_fixes()
         self.pseudo = PseudonymGenerator()
+        # J-0331（r940）：日期统一偏移——N 由任务盐确定性派生（批内/跨分片
+        # 同盐同 N；盐空时退化为常量偏移，确定性模式语义一致）。范围
+        # [-3650, 3650] 天；0 无偏移意义（value==plain 会被去重拒绝）映射为 1。
+        if getattr(cfg, "date_unified_shift", False):
+            import hashlib as _hl
+            _digest = _hl.sha256(
+                ("date-shift|" + (cfg.session_salt or "")).encode("utf-8")
+            ).digest()
+            _n = int.from_bytes(_digest[:4], "big") % 7301 - 3650
+            self.pseudo.date_shift_days = _n if _n != 0 else 1
         # r475：占位符序号按标签计数缓存（弱键按 mapping 隔离，O(1) 新建）
         self._placeholder_cache: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         self.stats: Dict[str, int] = {}
@@ -750,14 +908,24 @@ class RedactionEngine:
                     # r733：bare 二人名两词均须非停用词（New York 类）且非称谓链；
                     # 前导词守卫——pair 前一个词若为 Title 大小写（Greater London
                     # Authority 类多词专名续接），说明是机构/地名链尾而非人名。
+                    # r953：称谓词守卫——「Ask Ms. Gu」类 bname 把称谓当人名头
+                    # 吃掉后抢走 cue 路（finditer 不重叠，Ms. Gu 永不再匹配）。
                     _bw = _bname.split()
                     if any(w in _EN_TITLE_NAME_BLOCK or
-                           w.lower() in _EN_PERSON_STOP_LOWER
+                           w.lower() in _EN_PERSON_STOP_LOWER or
+                           w.lower() in _EN_ROLE_PRECEDERS_LOWER or
+                           w.lower() in ("mr", "mrs", "ms", "miss", "dr",
+                                         "sr", "prof", "professor")
                            for w in _bw):
                         continue
                     _prev = folded.raw[:_m.start()].rsplit(None, 1)
                     if _prev and re.fullmatch(r"[A-Z][a-z]+", _prev[-1]):
-                        continue
+                        # r953：前导词豁免——「Agent Lily Chen」中 Agent 是
+                        # 称谓/角色词而非人名链头，前导 Title 守卫误杀真名
+                        # （blind3 实测 Lily 泄漏根因）。称谓词与角色 cue 表
+                        # 内的前导词不触发链尾守卫。
+                        if _prev[-1].lower() not in _EN_ROLE_PRECEDERS_LOWER:
+                            continue
                 _fs, _fe = folded.from_raw_span(_m.start(), _m.end())
                 if _fe <= _fs:
                     continue
@@ -766,6 +934,61 @@ class RedactionEngine:
                     continue
                 rule_hits.append(rules.RuleHit("PERSON", _fs, _fe, _txt, 0.58))
                 out.append(Candidate("PERSON", _fs, _fe, 0.58, "rule"))
+            # r945：名表裸命中路（Kevin/Vivian/Lily 单名 + 中英混合 Tony 王）。
+            # 守卫：①首词入 stop 表跳过（Will/May 类名/助词歧义——bare 守卫
+            # 同源）；②命中串含中文姓时校验姓表（Tony 王 vs Tony 在）；
+            # ③与已登记候选重叠则跳过（称谓路/bare 路已覆盖）。
+            for _m in _RE_EN_FIRST_RAW.finditer(folded.raw):
+                _first = _m.group("first")
+                if _first in _EN_PERSON_STOP or _first.lower() in _EN_PERSON_STOP_LOWER:
+                    continue
+                _fs, _fe = folded.from_raw_span(_m.start(), _m.end())
+                if _fe <= _fs:
+                    continue
+                _txt = folded.folded[_fs:_fe]
+                if not _txt:
+                    continue
+                # 中英混合（Tony 王）时中文姓须在姓氏表——「Tony 在」类
+                # 介词误接挡掉。不能走 is_plausible_person_name（中文名
+                # 校验拒拼音串，「Tony王」整体必 False，r945 实测）。
+                # 姓校验失败不弃整个命中：回退单名（Kevin 已核过 → Kevin，
+                # r945 实测「已」介词被当姓候选整段丢弃的教训）。
+                if re.search(r"[一-龥]", _txt):
+                    _cn = re.search(r"[一-龥]", _txt).group()
+                    if _cn not in _CN_SURNAMES:
+                        _fs, _fe = folded.from_raw_span(
+                            _m.start("first"), _m.end("first"))
+                        _txt = folded.folded[_fs:_fe]
+                if any(h.start < _fe and h.end > _fs for h in rule_hits):
+                    continue
+                rule_hits.append(rules.RuleHit("PERSON", _fs, _fe, _txt, 0.62))
+                out.append(Candidate("PERSON", _fs, _fe, 0.62, "rule"))
+
+        # J955：英文机构名（raw 通道）——RE_ORG 后缀锚只有中文表，英文尾缀
+        # （Inc/Ltd/GmbH/Co.）与描述词（Bank/Hospital/Group）全漏（blind3
+        # ORG 泄漏 55 条中英文类 33 条实证）。fold_text 删拉丁空格破坏词界
+        # （r732 同款结论），须在 raw 上匹配、from_raw_span 换算。首词 stop
+        # 守卫（The Group 类虚词头）；与既有 ORG/ADDRESS 命中重叠跳过。
+        if "ORG" in (cfg.enabled or []):
+            for _m in rules.RE_ORG_EN.finditer(folded.raw):
+                _first = _m.group("name").split()[0]
+                if _first in rules._ORG_EN_STOP:
+                    continue
+                # r955：首词地名守卫——Shanghai Bank/Peking 类城市+尾缀
+                # 组合（r947 地名镜像表复用，PERSON bare 守卫同源）。
+                if _first.lower() in _EN_PLACE_NAMES_LOWER:
+                    continue
+                _fs, _fe = folded.from_raw_span(_m.start(), _m.end())
+                if _fe <= _fs:
+                    continue
+                _txt = folded.folded[_fs:_fe]
+                if not _txt:
+                    continue
+                if any(h.start < _fe and h.end > _fs for h in rule_hits
+                       if h.type in ("ORG", "ADDRESS")):
+                    continue
+                rule_hits.append(rules.RuleHit("ORG", _fs, _fe, _txt, 0.70))
+                out.append(Candidate("ORG", _fs, _fe, 0.70, "rule"))
 
         # 规则已命中的区间：传给重模型(ONNX)作排除区，省掉重复算力
         exclude = [(h.start, h.end) for h in rule_hits]
@@ -803,6 +1026,11 @@ class RedactionEngine:
                     # r782：公开人物白名单——seatbelt 标注共识排除公众人物，
                     # 防过度脱敏（名人/机构名被误脱）。
                     if etype == "PERSON" and is_public_figure(strip_separators(text)):
+                        continue
+                    # r947（J-0332 借鉴项 8，Veil PUBLIC_ORGS）：公开机构
+                    # 白名单——法院/仲裁委/国有大行等公共机构名非个人信息，
+                    # 不脱敏（blind3 实测 4 条误伤：招商银行/最高法/法院/仲裁委）。
+                    if etype == "ORG" and is_public_org(strip_separators(text)):
                         continue
                     # r435（r009 审计 P2）：NER 机构命中含门牌/楼层片段
                     # （「术中心L6层L602-L604号的XX公司」）整段拒绝——
@@ -861,6 +1089,12 @@ class RedactionEngine:
                     if not all(w[:1].isupper() and w.isalpha() and
                              w.lower() not in _EN_PERSON_STOP_LOWER
                              for w in _raw_words):
+                        continue
+                    # r947：含英文地名词的 Title 序列不是人名（Greater London
+                    # Authority）——第六路英文地名 ORG 移除后此处失去 exclude
+                    # 抑制，r786 回归实测；地名兼机构_metonym 不在此收治。
+                    if any(w.lower() in _EN_PLACE_NAMES_LOWER
+                           for w in _raw_words):
                         continue
                     out.append(Candidate("PERSON", _s, _e, 0.9, "rule"))
 
@@ -987,8 +1221,17 @@ class RedactionEngine:
                 return False
             if entity_type == "PHONE" and len(digits) < 7:
                 return False
-            if entity_type in ("BANK_CARD", "ACCOUNT") and len(digits) < 12:
+            if entity_type == "BANK_CARD" and len(digits) < 12:
                 return False
+            # r949：ACCOUNT 分形态门——纯数字（卡/账号号段）须 ≥10 位数字
+            # （「30-221-889045」11 位数字曾整条丢弃）；用户名形态
+            # （app_rw/@handle/微信号）无数字语义，只要求总长 ≥4。
+            if entity_type == "ACCOUNT":
+                if plain.isdigit():
+                    if len(digits) < 10:
+                        return False
+                elif len(plain) < 4:
+                    return False
             if entity_type == "OFFICER_ID" and len(digits) < 9:
                 return False
         if entity_type in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") and len(plain) < 2:
@@ -1031,6 +1274,11 @@ class RedactionEngine:
         # 关系下长者胜出，与分数无关。
         if len(cands) > 1:
             cands = _drop_contained_fragments(cands)
+        # J950 审计：跨类型包含收敛——EMAIL 超掩命中包含 IP 时按分数仲裁
+        # 会丢掉 EMAIL 致 GT 泄漏（ic-secretariat 实测）。包含关系下长者
+        # 胜出与分数无关（under-mask 原则），等跨竞争不在此列。
+        if len(cands) > 1:
+            cands = _drop_contained_cross_type(cands)
         # r435（r009 审计 P2）：ORG 区间内的 PERSON/OFFICER_NAME 碎片让位
         # （「车行」在「大屯海聪车行」内被 NER 当人名、0.80 胜出致机构名
         # 特征段泄漏）。
@@ -1808,6 +2056,22 @@ class RedactionEngine:
         from .rules import build_loose_pattern
 
         covered = [(s.f_start, s.f_end) for s in spans]
+        # r951 压测：重叠/包含查询排序加速。covered 与 spans 平行（删除
+        # 同步），另维护按起点排序的视图（_ov_starts/_ov_ends/_ov_cidx，
+        # _ov_cidx 指回 covered 下标）。covered 无重叠（仲裁后 span 本就
+        # 无重叠；追加路径先查重叠）时区间端点随起点单调，包含/重叠查询
+        # 可二分化；一旦出现重叠（包含分支补召可能部分压到别的 span）置
+        # _ov_dirty 单向退回线性扫描——语义与原线性扫描逐位一致。
+        # r534c 首 2 字快筛之后本函数仍是 dense 文档最大热点（J951 压测
+        # 实测占引擎 80%：any() 生成器 358 万次恢复 + m.start/end 1080 万
+        # 次调用，O(匹配数×covered 数) 平方复杂度）。
+        _ov_order = sorted(range(len(covered)), key=lambda _i: covered[_i])
+        _ov_starts = [covered[_i][0] for _i in _ov_order]
+        _ov_ends = [covered[_i][1] for _i in _ov_order]
+        _ov_cidx = list(_ov_order)
+        _ov_dirty = any(_ov_ends[_j] > _ov_ends[_j + 1]
+                        or _ov_starts[_j + 1] < _ov_ends[_j]
+                        for _j in range(len(_ov_starts) - 1))
         # r013：类型范围从 ORG/ADDRESS 扩展到全部长键——AMOUNT「160元」、
         # DATE「2023年8月30日」、长数字单号等识别漏网之鱼同样需要字面
         # 召回（rescan 的源值字面检索会报、替换层必须能补）。CASE_NO 走
@@ -1861,30 +2125,58 @@ class RedactionEngine:
             # 召回是字面检索必须自带）。CJK 键无此约束（中文无词界）。
             _edge_l = _c0.isascii() and _c0.isalnum()
             _edge_r = _c1.isascii() and _c1.isalnum()
-            for m in pattern.finditer(folded.folded):
-                if _edge_l and m.start() > 0:
-                    _nb = folded.folded[m.start() - 1]
+            _ff = folded.folded
+            _ff_len = len(_ff)
+            for m in pattern.finditer(_ff):
+                ms = m.start()
+                me = m.end()
+                if _edge_l and ms > 0:
+                    _nb = _ff[ms - 1]
                     if _nb.isascii() and _nb.isalnum():
                         continue
-                if _edge_r and m.end() < len(folded.folded):
-                    _nb = folded.folded[m.end()]
+                if _edge_r and me < _ff_len:
+                    _nb = _ff[me]
                     if _nb.isascii() and _nb.isalnum():
                         continue
                 # r523：数字延续守卫（与 output_audit._boundary_hit 同款）——
                 # 键缘为数字时，外侧「.数字」/「数字.」是同一长数字串的
                 # 延续（版本号/构建号「2052-12.1.0」折叠后与金额键
                 # 「205212.1」前缀碰撞），不得召回替换（会改坏原串）。
-                if (_edge_l and _c0.isdigit() and m.start() >= 2
-                        and folded.folded[m.start() - 1] == "."
-                        and folded.folded[m.start() - 2].isdigit()):
+                if (_edge_l and _c0.isdigit() and ms >= 2
+                        and _ff[ms - 1] == "."
+                        and _ff[ms - 2].isdigit()):
                     continue
                 if (_edge_r and _c1.isdigit()
-                        and m.end() + 1 < len(folded.folded)
-                        and folded.folded[m.end()] == "."
-                        and folded.folded[m.end() + 1].isdigit()):
+                        and me + 1 < _ff_len
+                        and _ff[me] == "."
+                        and _ff[me + 1].isdigit()):
                     continue
-                contained = [i for i, (cs, ce) in enumerate(covered)
-                             if m.start() < cs and ce < m.end()]
+                # r951：包含/重叠查询——covered 排序视图二分；_ov_dirty
+                #（covered 出现重叠，无重叠不变量破坏）时退回线性扫描。
+                # 无重叠不变量下端点随起点单调：包含=起点二分∩终点二分，
+                # 重叠=前缀最大终点>ms。语义与原线性扫描逐位一致。
+                contained = None
+                _p = bisect_left(_ov_starts, me)
+                if _p == 0:
+                    pass  # 无 cs < me → 包含与重叠皆空，直接补召
+                elif not _ov_dirty:
+                    _lo = bisect_right(_ov_starts, ms)
+                    _hi = min(_p, bisect_left(_ov_ends, me))
+                    if _lo < _hi:
+                        contained = [_ov_cidx[_j] for _j in range(_lo, _hi)]
+                    elif _ov_ends[_p - 1] > ms:
+                        continue
+                else:
+                    contained = [i for i, (cs, ce) in enumerate(covered)
+                                 if ms < cs and ce < me]
+                    if not contained:
+                        _ov_hit = False
+                        for cs, ce in covered:
+                            if not (me <= cs or ms >= ce):
+                                _ov_hit = True
+                                break
+                        if _ov_hit:
+                            continue
                 if contained:
                     # 整体键覆盖局部误切：移除被严格包含的已有 span
                     # （等区间不算包含——主识别已覆盖该区间，召回重加会
@@ -1915,22 +2207,37 @@ class RedactionEngine:
                                     removed.source, removed.score))
                             except ValueError:
                                 pass
-                elif any(not (m.end() <= cs or m.start() >= ce)
-                         for cs, ce in covered):
-                    continue
-                text = folded.folded[m.start(): m.end()]
+                    # r951：删除后 covered 下标整体移位，排序视图重建
+                    _ov_order = sorted(range(len(covered)),
+                                       key=lambda _i: covered[_i])
+                    _ov_starts = [covered[_i][0] for _i in _ov_order]
+                    _ov_ends = [covered[_i][1] for _i in _ov_order]
+                    _ov_cidx = list(_ov_order)
+                    _ov_dirty = any(_ov_ends[_j] > _ov_ends[_j + 1]
+                                    or _ov_starts[_j + 1] < _ov_ends[_j]
+                                    for _j in range(len(_ov_starts) - 1))
+                text = _ff[ms: me]
                 plain = strip_separators(text)
                 if not plain:
                     continue
                 value = self._resolve_value(etype, plain, mapping)
-                raw_s, raw_e = folded.to_raw_span(m.start(), m.end())
+                raw_s, raw_e = folded.to_raw_span(ms, me)
                 raw_text = folded.raw[raw_s:raw_e]
                 replacement = self._rebuild(raw_text, value, etype)
                 spans.append(
-                    Span(m.start(), m.end(), etype, text, replacement,
+                    Span(ms, me, etype, text, replacement,
                          "known", 1.0)
                 )
-                covered.append((m.start(), m.end()))
+                covered.append((ms, me))
+                _pos = bisect_right(_ov_starts, ms)
+                _ov_starts.insert(_pos, ms)
+                _ov_ends.insert(_pos, me)
+                _ov_cidx.insert(_pos, len(covered) - 1)
+                if not _ov_dirty and (
+                        (_pos > 0 and _ov_ends[_pos - 1] > ms)
+                        or (_pos + 1 < len(_ov_starts)
+                            and _ov_starts[_pos + 1] < me)):
+                    _ov_dirty = True
                 self.stats[etype] = self.stats.get(etype, 0) + 1
                 bucket = self.detected.setdefault(etype, [])
                 if len(bucket) < 200:
@@ -1972,8 +2279,20 @@ class RedactionEngine:
                     e = _v_pos[m.end() - 1] + 1
                     if "\n" not in folded.folded[s:e]:
                         continue  # 普通形态主路径已覆盖
-                    if any(not (e <= cs or s >= ce) for cs, ce in covered):
-                        continue  # 与既有 span 重叠跳过
+                    # r951：重叠查询排序二分（同主循环口径，dirty 回退线性）
+                    _p = bisect_left(_ov_starts, e)
+                    if _p > 0:
+                        if not _ov_dirty:
+                            if _ov_ends[_p - 1] > s:
+                                continue
+                        else:
+                            _ov_hit = False
+                            for cs, ce in covered:
+                                if not (e <= cs or s >= ce):
+                                    _ov_hit = True
+                                    break
+                            if _ov_hit:
+                                continue  # 与既有 span 重叠跳过
                     text = folded.folded[s:e]
                     plain = strip_separators(text)
                     if not plain:
@@ -1985,6 +2304,15 @@ class RedactionEngine:
                     spans.append(
                         Span(s, e, etype, text, replacement, "known", 1.0))
                     covered.append((s, e))
+                    _pos = bisect_right(_ov_starts, s)
+                    _ov_starts.insert(_pos, s)
+                    _ov_ends.insert(_pos, e)
+                    _ov_cidx.insert(_pos, len(covered) - 1)
+                    if not _ov_dirty and (
+                            (_pos > 0 and _ov_ends[_pos - 1] > s)
+                            or (_pos + 1 < len(_ov_starts)
+                                and _ov_starts[_pos + 1] < e)):
+                        _ov_dirty = True
                     self.stats[etype] = self.stats.get(etype, 0) + 1
                     bucket = self.detected.setdefault(etype, [])
                     if len(bucket) < 200:
