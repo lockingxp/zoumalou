@@ -110,6 +110,146 @@ RE_BANK_CARD_SP = re.compile(
     r"(?<!\d)[1-9](?:[ \u00b7\-]?\d){12,18}(?!\d)"
 )
 
+# r948：IBAN（ISO 13616 国际银行账号，BANK_CARD 族的字母形态）。
+# folded 已删字母间空白（"FR18 6826 1710..." -> "FR1868261710..."），故
+# folded 里 IBAN 是连续字母数字串。不加左右边界——标签/前后词胶连
+# （"throughIBANNL25...settles"）是常态，由 match_rules 的「对齐点+定长窗
+# mod-97」扫描截断；本正则只框候选 run（2 字母+2 数字头 + 11~32 字母数字
+# 体，总长 15~36）。
+RE_IBAN = re.compile(r"[A-Za-z]{2}[0-9]{2}[0-9A-Za-z]{11,32}")
+
+# ---------------------------------------------------------------------------
+# r949（J-0332 借鉴项 10/11）：ACCOUNT 编号族二批 + SECRET 密码/密钥/验证码族。
+# 形态来源：Veil detect.py account/handle/secret 规则族 + blind3 泄漏样例。
+
+# ACCOUNT 标签+值（对公账号 0378552190401 / Account 6230-5821-4417 /
+# acct 30-221-889045）：值 7~26 位字母数字连字符、首位字母数字、末位数字。
+# 折叠已删标签与值之间空白（「对公账号 0378…」→「对公账号0378…」）；
+# [找是为加]? 吃「钉钉找xxx」式单字连接。值不含 CJK/空格，天然止于正文。
+RE_ACCT_LABELED = re.compile(
+    r"(?i)(?:资金账号|证券账号|对公账号|对公账户|个人账号|基本户|一般户"
+    r"|账号|帐号|账户|帐户|户号|卡号|保单号"
+    r"|acct(?:\s*(?:no\.?|number|#))?|account(?:\s*(?:no\.?|number|#))?|a/c)"
+    r"[找是为加]?[:：#]?\s*"
+    r"([0-9A-Z][0-9A-Z\-]{5,24}[0-9])"
+)
+
+# IM handle（家长微信 momo_xu88 / WeChat kev_1993 / 钉钉找 jiangwei_dev）：
+# 平台词+用户名，用户名 4~30 位字母数字._- 。左边界防 wxPython 类误配。
+RE_IM_HANDLE = re.compile(
+    r"(?i)(?:微信号?|QQ号?|钉钉号?|飞书|企业微信|WeChat(?:\s*ID)?|WeCom"
+    r"|Telegram|WhatsApp|Skype)"
+    r"\s*[:：]?[找是为加]?\s*[(（]?\s*"
+    r"([A-Za-z0-9_][A-Za-z0-9_.\-]{3,23})"
+)
+
+# IM handle 后置形态（ping xiaogao_claims on WeCom）：handle 在台词条之前，
+# 折叠胶连「onWeCom」——值+on+平台词。值须含 _ 或 - 分隔（排普通英文词）。
+RE_IM_HANDLE_AFTER = re.compile(
+    r"(?i)(?<![a-z0-9])([a-z][a-z0-9]*(?:[_\-][a-z0-9]+){1,4})\s*on\s*"
+    r"(?:WeChat|WeCom|Slack|Discord|Telegram|Teams|Skype)\b"
+)
+
+# @handle（Slack/工单提及 @zhangsan_ops / @ty.xu）：折叠把前词与 @ 胶连
+# （「Ping @lchen_sec」→「Ping@lchen_sec」），故不能设左词边界——靠
+# 「域名形态整段丢弃」后过滤排邮箱（ir@dencare.com.cn 匹配 @dencare.com.cn
+# 以 .cn 结尾被滤；@163.com 同理）。长度上限 16 压折叠吞词。
+RE_AT_HANDLE = re.compile(
+    r"@[A-Za-z][A-Za-z0-9_\-]{1,14}(?:\.[A-Za-z0-9_]{1,6})?"
+)
+AT_HANDLE_TLD_SUFFIXES = (".com", ".cn", ".net", ".org", ".io", ".co", ".gov",
+                          ".edu", ".info", ".biz", ".dev", ".app", ".me",
+                          ".tv", ".cc", ".xyz", ".top", ".vip", ".club")
+
+# DB 连接串（postgres://app_rw:Qx7!mR2p@10.8.3.41:5432/orders）：
+# user 走 ACCOUNT、password 走 SECRET（两条 GT 分开计）。RE_URL 只认
+# http/www，与本模式无重叠。
+RE_DB_URL = re.compile(
+    r"(?i)(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqps?|ftps?|ssh)://"
+    r"([A-Za-z0-9_.$\-]+):([^\s/@]+)@"
+)
+
+# SECRET token 前缀族（tk_9Qx2LmA7 / tk-8f3a91c27be04d / sk_test_9fQ2xLmP7 /
+# glpat-… / ghp_… / AKIA… / xox…- / JWT eyJ…）：前缀即语义。左边界
+# (?<![A-Za-z0-9])——CJK/标点/空格前可命中；「token tk_9Qx2LmA7」折叠胶连成
+# 「tokentk_…」时由 RE_SECRET_TOKEN_LABELED（标签锚定）兜住。
+RE_SECRET_TOKEN = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_\-]{8,}|(?:sk|pk|rk)_(?:live|test|prod)_[A-Za-z0-9]{6,}"
+    r"|AKIA[0-9A-Z]{12,}|gh[pous]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{10,}"
+    r"|xox[bporsa]-[A-Za-z0-9\-]{10,}|tk[-_][A-Za-z0-9]{6,}"
+    r"|eyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,})"
+)
+
+# SECRET token 标签+值（巡检token tk_9Qx2LmA7 / 接口调用密钥暂用sk_test_…）：
+# 折叠删空格后标签与值胶连（tokentk_…），标签锚定无需边界。
+RE_SECRET_TOKEN_LABELED = re.compile(
+    r"(?i)(?:token|令牌|密钥|apikey|api[_-]?key|access[_-]?key)\s*[:：=是为暂用]{0,3}\s*"
+    r"(tk[-_][A-Za-z0-9]{6,}|sk-[A-Za-z0-9_\-]{8,}"
+    r"|(?:sk|pk|rk)_(?:live|test|prod)_[A-Za-z0-9]{6,}"
+    r"|glpat-[A-Za-z0-9_\-]{10,}|gh[pous]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,})"
+)
+
+# SECRET 密码/口令 标签+值（紧邻：临时口令Hq#7203xv / 交易密码806421 /
+# pw is Kestrel#2291 / 密码已改成Tr!ng0#2024）。值须含数字或特殊字符——
+# 排「password policy/change required」类纯英文短语误伤。
+RE_SECRET_PW = re.compile(
+    r"(?i)(?:初始|临时|旧|新|交易|登录|访问|管理员|数据库|server|db)?"
+    r"(?:密码|口令|passcode|password|passwd|pwd|pw)\s*"
+    r"(?:已改成|改成|改为|设为|设置为|重置为|是|为|is|was|:|：|=)?\s*"
+    r"([A-Za-z0-9!@#$%^&*()_+=\-?.~]{6,32})"
+)
+
+# SECRET 密码标签+间隔+is/was（pwd for the staging portal is Welc0me#Jul24）：
+# 标签后允许 24 字符连接语，值须含特殊字符（比紧邻版更严——间隔越长误伤
+# 风险越高）。
+RE_SECRET_PW_GAP = re.compile(
+    r"(?i)(?:密码|口令|passcode|password|passwd|pwd|pw)\s*"
+    r"(?:已改成|改成|改为|设为|设置为|重置为)?"
+    r"[^\n]{0,24}?(?:是|为|is|was|:|：|=)\s*"
+    r"([A-Za-z0-9!@#$%^&*()_+=\-?.~]{6,32})"
+)
+
+# SECRET 短信/动态验证码（验证码538216 / SMS code 604918）：标签+4~8 位数字。
+RE_SECRET_SMS = re.compile(
+    r"(?i)(?:验证码|校验码|动态码|动态密码|短信码|sms\s*code|verification\s*code"
+    r"|one[- ]time\s*code|otp|2fa\s*code|security\s*code)"
+    r"[^\d\n]{0,10}(?<![拨拨打电])(\d{4,8})(?!\d)"
+)
+
+# SECRET redis-cli -a <pw>（redis-cli -a Rk9#vT2mQ）：折叠删空格后
+# 「redis-cli-aRk9#vT2mQ」，\s+ 全部放宽为 \s*。
+RE_SECRET_REDIS = re.compile(
+    r"(?i)redis-cli\s*(?:-\s*u\s*\S+\s*)?-\s*a\s*([^\s,，;；]+)"
+)
+
+# SECRET 键值对（password=Xk9#mP2vL / token=abc123…）：URL 查询串/配置行。
+RE_SECRET_KV = re.compile(
+    r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*[\"']?"
+    r"([A-Za-z0-9!@#$%^&*()_+=\-?.~]{6,})"
+)
+
+# ACCOUNT login is 用户名（the service login is svc_lantern）：值须含 _ 或 -
+# 分隔（排普通英文词——login is required 不收）。
+RE_ACCT_LOGIN_IS = re.compile(
+    r"(?i)(?:login|username|account)\s*(?:is|:|=)\s*"
+    r"([a-z][a-z0-9]{0,11}(?:[_\-][a-z0-9]{1,10}){1,2})"
+)
+
+# ACCOUNT 找+用户名（有事找 zhangwei_ops）：单字「找」+分隔用户名，窄口径。
+RE_ACCT_FIND = re.compile(
+    r"找\s*([a-z][a-z0-9]*(?:[_\-][a-z0-9]+){1,3})"
+)
+
+# ACCOUNT 引号用户名（authentication failed for user "app_rw"）
+RE_ACCT_USER_QUOTED = re.compile(
+    r"(?i)user\s*\"\s*([A-Za-z0-9_.$\-]{2,40})\s*\""
+)
+
+# ACCOUNT URL 查询串 user 参数（?user=svc_billing）
+RE_ACCT_USERPARAM = re.compile(
+    r"(?i)[?&;](?:user(?:name)?|uid|login|account)=([A-Za-z0-9_.$\-]{2,40})"
+)
+
 RE_OFFICER_ID_CTX = re.compile(
     r"(?:" + "|".join(OFFICER_ID_KEYWORDS) + r")"
     r"[\x00\s:：是为]*"
@@ -366,6 +506,53 @@ RE_SOCIAL = re.compile(
     r"|\d{5,11}"                                   # ② 纯数字（QQ 风格）
     r")"
     r"(?![A-Za-z0-9_\-])"
+)
+
+# --- r946（J-0332 借鉴项 4，源：Veil detect.py ID_NO 标签族）编号族 ---
+# 病历号/工号/学号/合同编号等标签 + 值（字母数字+连字符/点）。
+# blind3 实测 ID_NO 漏 67/68（98.5%），是规则层最大未落地泄漏源。
+# 精度要点：①标签全为强语义编号词（「编号」裸词不收——太泛）；
+# ②长词优先（「会员编号」列「会员号」前；「案号」不收——CASE_NO 专管）；
+# ③值后界 (?![A-Za-z0-9]) 防吞后续；④与 PHONE 重叠（「医保号
+# 13800138000」电话形态）由仲裁高分 PHONE 胜出。
+_ID_NO_LABELS = (
+    "病历号|病案号|住院号|门诊号|就诊卡号|就诊号|医保卡号|医保号|社保卡号|社保号|健康卡号|床号"
+    "|工号|员工编号|员工号|职工号|人员编号|学号|考生号|护照号码?|港澳通行证号?|驾驶证号|执业证号|执业证书编号|律师证号|会员编号|会员号"
+    "|合同编号|协议编号|合同号|保单号|理赔号|报案号|赔案号|立案编号|案件编号|档案号|客户号|坐席号?"
+    "|工牌号|胸卡号|胸牌号|门禁卡号|饭卡号"
+    "|工单号|运维单号|事件单号|问题单号|变更单号"
+    "|投资者编号|投资编号|资金账号|股东代码"
+    "|问诊单号|诊疗卡号|挂号号|处方号|检查号|检验号|影像号|病理号|体检号"
+)
+# 英文标签（folded 无空格，标签与值粘连：passportE7731904K / empno.E20419）
+_RE_ID_NO_EN = (
+    r"(?:passport|employee|staff|badge|member|patient|policy|student|"
+    r"empno|empno\.|employeeno|staffid|memberid|patientid|mrn)"
+    r"(?:no\.?|number|id)?"
+)
+RE_ID_NO_LABELED = re.compile(
+    r"(?i)(?:" + _ID_NO_LABELS + r")[:：号为是]?\s*"
+    r"(?=[一-龥A-Za-z0-9\-_.]{2,20}\d)"
+    r"(?P<val>"
+    r"[一-龥]{1,4}-[A-Za-z0-9][A-Za-z0-9\-_.]{1,18}"
+    r"|[A-Za-z0-9][A-Za-z0-9\-_.]{2,19}"
+    r")"
+    r"(?![A-Za-z0-9])"
+    r"|" + _RE_ID_NO_EN + r"[:#]?\s*"
+    r"(?P<val2>[A-Za-z0-9][A-Za-z0-9\-_.]{2,19})(?![A-Za-z0-9])"
+)
+# --- r946（J-0332 借鉴项 5，源：Veil detect.py HOST 五条收敛为两条）内网主机名 ---
+# ①内网 TLD：xxx.internal / xxx.corp / xxx.local 等（blind3 HOST 漏 54/55
+#   的主力形态：legal-oa.hongde.local、pay-admin.int.r... 类）；
+# ②角色主机名：前缀-角色-编号（oa-app01 / mysql-db02）。
+# 分数 0.70 让位 URL（0.85，URL 里的 host 由整段 URL 承接）。
+RE_HOST = re.compile(
+    r"[a-z0-9][a-z0-9\-]{1,30}(?:\.[a-z0-9\-]+){0,6}"
+    r"\.(?:internal|corp|intra|local|lan|priv|svc\.cluster\.local)(?![A-Za-z0-9_\-])"
+    r"|(?:[a-z0-9\-]{1,30}\.){1,6}(?:int|intra|internal|corp|priv|private)\.[a-z0-9\-]+\.[a-z]{2,}(?![A-Za-z0-9_\-])"
+    r"|(?:[a-z0-9\-]{1,30}\.){1,6}[a-z0-9]+-(?:inner|internal|intra|corp|office)\.[a-z]{2,}(?![A-Za-z0-9_\-])"
+    r"|(?<![A-Za-z0-9_.\-])[a-z]{2,10}(?:-[a-z0-9]{1,10}){0,3}"
+    r"-(?:app|db|web|api|srv|svc|node|cache|redis|mq|kafka|es|gw|lb|vm|nas|fs|bastion|jump|proxy|mysql|pg)-?\d{1,3}(?![A-Za-z0-9_\-])"
 )
 
 # --- r488 产品名/证号（默认关，用户 2026-11-27 令） ---
@@ -741,6 +928,47 @@ RE_ORG_CENTER = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:[一-龥]{2
 RE_ORG_LTD_FULL = re.compile(
     r"[一-龥]{2,12}股份有限公司[一-龥]{2,10}?(?:分行|支行|分公司|支公司|营业部|分中心)"
 )
+# J955：英文机构名——RE_ORG 后缀锚只有中文表（ORG_SUFFIXES），英文尾缀
+# （Inc/Ltd/GmbH/Co.）与描述词（Bank/Hospital/Group）完全不接（blind3
+# 泄漏 55 条 ORG 中英文类 33 条实证：Baltic Harbor Trading Ltd/Nordvik
+# GmbH/Yuxin Trading Co. 全部零检出）。Veil _ORG_EN 同款表（尾缀+描述词）。
+# 守卫：首词 Title+非 stop（The Group 类虚词头）；尾缀强锚本身过滤大部分
+# 普通词组合。
+_ORG_EN_SUFFIX_RE = (
+    r"(?:Inc|Ltd|LLC|LLP|L\.P\.|LP|Corp|Corporation|PLC|plc|GmbH|AG|AB|SE|NV|BV"
+    r"|S\.A\.|Pty Ltd|Co|Company|Bank|Holdings|Securities|Logistics|Hospital"
+    r"|Clinic|Fund|Pharma|Biotech|Diagnostics|Healthcare|Labs|Laboratories"
+    r"|Industries|Trading)"
+)
+# r955 收紧记录：初版含 University/College/Foundation（抓公开大学——公开
+# 机构设计内不脱，误伤）与 Capital/Group/Trust/Management/Technologies/
+# Systems/Solutions/Media/Studios/Energy/Consulting/Advisory/Associates/
+# Ventures/Labs 前的泛词组（the Group/Project Capital 类普通词组合误伤），
+# blind3 实测 +13 误伤后裁剪——只留强机构信号尾缀。
+_ORG_EN_STOP = frozenset({
+    "The", "A", "An", "And", "But", "Or", "If", "In", "On", "At", "To",
+    "Of", "For", "With", "From", "By", "As", "Is", "Was", "Are", "Be",
+    "This", "That", "These", "Those", "It", "Its", "He", "She", "They",
+    "We", "I", "You", "My", "Our", "Your", "Their", "His", "Her",
+    "All", "Any", "Some", "No", "Not", "Now", "Then", "There", "Here",
+})
+RE_ORG_EN = re.compile(
+    r"(?<![A-Za-z.&])"
+    r"(?P<name>[A-Z][A-Za-z&'\-]+(?:[ ]+[A-Z][A-Za-z&'\-]+){0,3})"
+    r"(?:,)?[ ]+"
+    r"(?P<suffix>" + _ORG_EN_SUFFIX_RE + r")\.?"
+    r"(?![A-Za-z])"
+)
+# J955：简称括注——「（下称恒泰）」「以下简称XX」法律文书全称后括注简称，
+# 全称已脱而简称裸奔（blind3 实证：浙江恒泰精密科技股份有限公司（下称恒泰）
+# 简称泄漏）。简称按 ORG 高分登记。
+RE_ORG_ABBR = re.compile(r"[（(](?:以下简称|下称|简称)([一-龥A-Za-z0-9]{2,6})[)）]")
+# J955：表格转文字键值——「公司 华腾，」「就诊医院 市三院。」表格列键+
+# 空格+裸值（无后缀锚的机构简称，RE_ORG 不接）。值限 2-6 字+后界标点。
+RE_ORG_KV = re.compile(
+    r"(?:公司|单位|机构|医院|学校|律所|事务所)[：:\s\x00]"
+    r"([一-龥A-Za-z0-9]{2,6})(?=[，,。；：\s\x00]|$)"
+)
 # r470：机构后缀匹配（含「XX中心」通用分支）——hygiene 剥后缀与
 # salvage 尾段验证共用，与 _ORG_SUFFIX_RE（纯枚举，RE_ORG 用）并行；
 # 「物流中心」类新形态不在枚举表但必须可剥。
@@ -795,6 +1023,13 @@ _ENTITY_PREFIX_NOISE_RE = re.compile(
     # 裸字号「临泉」无任何层补召而残留。机构名不含「在执行…执行人」
     # 司法句式链，无锚命中即拒（词典 ORG 随后正常胜出）。
     r"|在执行(?:被?申请)?执行人"
+    # r947（blind3 误伤治理）：NER 机构候选左边界吞叙述动词/量词——
+    # 「并按人民银行」「前向人民银行」「外汇备案材料要交国家外汇管理局
+    # 当地分局」「缺少费用明细清单和银行」「没走公司」「边套公司」
+    # 「家关联公司」「序号2银行」「分11笔把公司」「诉讼费退款退到客户
+    # 银行」「就诊医院」。机构名不含这些动词/量词/序号词素，命中即拒。
+    r"|并按|前向|要交|缺少|没走|边套|家关联|退到|就诊"
+    r"|序号\d|\d+笔把|外的"
     r")"
 )
 
@@ -929,6 +1164,24 @@ __all__ = [
     "_GATE_CN_RUN",
     "RE_BANK_CARD",
     "RE_BANK_CARD_SP",
+    "RE_IBAN",
+    "RE_ACCT_LABELED",
+    "RE_IM_HANDLE",
+    "RE_IM_HANDLE_AFTER",
+    "RE_AT_HANDLE",
+    "AT_HANDLE_TLD_SUFFIXES",
+    "RE_DB_URL",
+    "RE_SECRET_TOKEN",
+    "RE_SECRET_TOKEN_LABELED",
+    "RE_SECRET_PW",
+    "RE_SECRET_PW_GAP",
+    "RE_SECRET_SMS",
+    "RE_SECRET_REDIS",
+    "RE_SECRET_KV",
+    "RE_ACCT_USERPARAM",
+    "RE_ACCT_LOGIN_IS",
+    "RE_ACCT_FIND",
+    "RE_ACCT_USER_QUOTED",
     "RE_OFFICER_ID_CTX",
     "RE_OFFICER_ID_BARE",
     "RE_EMAIL",
@@ -993,6 +1246,8 @@ __all__ = [
     "RE_DOC_NO",
     "RE_DOC_NO_BARE",
     "RE_SOCIAL",
+    "RE_ID_NO_LABELED",
+    "RE_HOST",
     "_PAREN_CLOSE",
     "_PAREN_OPEN",
     "_match_open_paren",
@@ -1018,6 +1273,11 @@ __all__ = [
     "RE_ORG",
     "RE_ORG_CENTER",
     "RE_ORG_LTD_FULL",
+    "RE_ORG_EN",
+    "RE_ORG_ABBR",
+    "RE_ORG_KV",
+    "_ORG_EN_SUFFIX_RE",
+    "_ORG_EN_STOP",
     "_ORG_SUFFIX_TAIL_RE",
     "_ORG_ROOM_NOISE_RE",
     "_ENTITY_PREFIX_NOISE_RE",
