@@ -598,6 +598,13 @@ _EN_PERSON_STOP = frozenset({
     "Add", "Added", "Turn", "Turned", "Start", "Started", "Stop",
     "Stopped", "Work", "Worked", "Play", "Played", "Live", "Lived",
     "Believe", "Believed", "Happen", "Happened", "Bring", "Brought",
+    # r957 审计 P1：疑问词/关系词——「When→Bsyj」「Who Pays→Rww Puih」
+    # 类新闻标题疑问句被当英文人名
+    "When", "Who", "What", "Where", "Why", "How", "Which", "Whose",
+    "Pays", "Pay", "Paid", "There", "Here", "Then", "Than", "Also",
+    "More", "Most", "Much", "Many", "Some", "Any", "All", "Both",
+    "Each", "Every", "No", "Nor", "Only", "Own", "Same", "So", "Too",
+    "Very", "Just", "Now", "One", "Two", "Three",
     "Hold", "Held", "Catch", "Caught", "Carry", "Carried", "Meet",
     "Met", "Pay", "Paid", "Send", "Sent", "Sit", "Sat", "Speak",
     "Spoken", "Stand", "Stood", "Understand", "Understood", "Watch",
@@ -1044,6 +1051,11 @@ class RedactionEngine:
                                 or (_rb and (_rb in rules._HF_DICT_WORDS
                                              or _rb in rules._common_words_active())):
                             continue
+                    # r957 审计 P1：国家/地区英文专名——「HttpClient When
+                    # China Pays」的 China 单独成 ORG（tagger 标 ORG 过
+                    # hygiene）；国家名非机构，与 _ORG_EN_STOP 同口径。
+                    if etype == "ORG" and text in rules._ORG_EN_STOP:
+                        continue
                     # r782：公开人物白名单——seatbelt 标注共识排除公众人物，
                     # 防过度脱敏（名人/机构名被误脱）。
                     if etype == "PERSON" and is_public_figure(strip_separators(text)):
