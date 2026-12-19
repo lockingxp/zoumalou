@@ -955,6 +955,13 @@ _ORG_EN_STOP = frozenset({
     "This", "That", "These", "Those", "It", "Its", "He", "She", "They",
     "We", "I", "You", "My", "Our", "Your", "Their", "His", "Her",
     "All", "Any", "Some", "No", "Not", "Now", "Then", "There", "Here",
+    # r957 审计 P1：国家/地区名——「HttpClient When China Pays」的
+    # China 单独成 ORG 候选（tagger 标 ORG 过 hygiene）；国家名非机构
+    "China", "Chinese", "America", "American", "England", "English",
+    "France", "French", "Germany", "German", "Japan", "Japanese",
+    "Korea", "Korean", "India", "Indian", "Russia", "Russian",
+    "Asia", "Europe", "Africa", "America", "Global", "International",
+    "National", "State", "Federal", "Central",
 })
 RE_ORG_EN = re.compile(
     r"(?<![A-Za-z.&])"
