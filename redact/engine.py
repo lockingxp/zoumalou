@@ -888,6 +888,13 @@ class RedactionEngine:
             if not self._allowed(hit.type, hit.text):
                 continue
             rule_hits.append(hit)
+            # r955 审计：公开人物过滤补到规则路——此前只在 NER 分支生效，
+            # 规则路「马云」类候选（右跨界守卫修复后 2 字真身露出）绕过
+            # 白名单被误脱（Engine-马云不脱敏 测试原靠「马云创」吞字
+            # 串字面绕过，修复吞字后暴露）。
+            if hit.type in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                    and is_public_figure(hit.text):
+                continue
             out.append(Candidate(hit.type, hit.start, hit.end, hit.score,
                                  "rule", getattr(hit, "category", "")))
         # r732（大功能·网络资料2 英文小说人名）：raw 文本英文称谓+人名通道。
@@ -1023,6 +1030,20 @@ class RedactionEngine:
                     if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
                             and not is_plausible_person_name(strip_separators(text)):
                         continue
+                    # r955 审计 P2：tagger 人名切片跨界守卫——「授权书或者」
+                    # 的「权书」（授权|书，0.8）：候选左/右跨界二元组命中
+                    # 高频词典词或常用词即拒。真人名左右邻接不成词
+                    # （「王建国到」国到∅、「被告李建军提」军建∅）。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and 2 <= len(text) <= 3:
+                        _lb = (folded.folded[s - 1:s] + text[0]) if s > 0 else ""
+                        _rb = (text[-1] + folded.folded[e:e + 1]) \
+                            if e < len(folded.folded) else ""
+                        if (_lb and (_lb in rules._HF_DICT_WORDS
+                                     or _lb in rules._common_words_active())) \
+                                or (_rb and (_rb in rules._HF_DICT_WORDS
+                                             or _rb in rules._common_words_active())):
+                            continue
                     # r782：公开人物白名单——seatbelt 标注共识排除公众人物，
                     # 防过度脱敏（名人/机构名被误脱）。
                     if etype == "PERSON" and is_public_figure(strip_separators(text)):

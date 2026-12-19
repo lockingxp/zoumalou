@@ -19,6 +19,17 @@ from .dictionary import (ADDR_TAIL, ADMIN_LEVELS, CASE_PROC_CHARS,
 from .rules import make_id_region_code
 from .textnorm import is_blank
 
+# r937（外部评审 D3 核验坐实）：r150 为繁体人名识别追加的用字（偉/強/傑/
+# 紅/鵬/輝/國…）与假名生成共用 GIVEN_CHARS_1——简体文书会稳定产出
+# 「錢鵬成/呂偉春/孫斌輝」类繁体假名（实测 300 个假名 23% 含繁体），
+# 成品观感差且「这是脱敏稿」的暴露度高。修法：生成侧繁→简归一映射，
+# 表长与索引不变——仅原取到繁体字的值变为对应简体（其余锁值不动），
+# 识别侧仍用含繁体的原表（r150 能力不受影响）。
+_TRAD_TO_SIMP = str.maketrans(
+    "偉強傑瑩麗豔軍濤剛華飛峯紅鵬輝斌皓蘭曉國學",
+    "伟强杰莹丽艳军涛刚华飞峰红鹏辉斌皓兰晓国学")
+_GIVEN_CHARS_1_GEN = [c.translate(_TRAD_TO_SIMP) for c in GIVEN_CHARS_1]
+
 _USCC_CHARSET = "0123456789ABCDEFGHJKLMNPQRTUWXY"
 # r435：中文大写金额数字位（_amount 大写分支置换表）
 _CN_AMOUNT_NUMERALS = "零壹贰叁肆伍陆柒捌玖"
@@ -481,6 +492,14 @@ class PseudonymGenerator:
         # 对象分配，又让跨文件映射表天然可复现（零随机漂移）。
         self._used: set = set()
         self._counter = 0
+        # J-0330（r942）：geo 类（ADDRESS/ORG）plain→假名缓存——同一段文本
+        # 在同批内无论被哪个类型检出、检出几次，都返回同一个假名（跳过
+        # _used 撞车重试），兑现「同批次内同原文同假名」承诺。
+        self._geo_by_plain: dict = {}
+        # J-0331（r940）：日期统一偏移天数。0 = 关闭（默认，逐日期独立漂移）；
+        # 非 0 = 同批所有日期平移同一 N 天（N 由 engine 从 session_salt 确定性
+        # 派生，批内/跨分片一致）。批内时间线间隔保留，抗链接性让渡见 config。
+        self.date_shift_days = 0
 
     # ------------------------------------------------------------ 对外
 
@@ -501,12 +520,22 @@ class PseudonymGenerator:
                 and sum(c.isascii() and c.isalpha() for c in plain) * 2 > len(plain)):
             return self._latin_pseudonym(entity_type, plain, seq)
         geo = entity_type in ("ADDRESS", "ORG")
+        # J-0330：geo 类同文同值——缓存命中直接返回（同文第二次检出不再
+        # 走生成/撞车重试，杜绝「谁先用谁定值」的跨类型漂移）。
+        if geo:
+            cached = self._geo_by_plain.get(plain)
+            if cached is not None:
+                return cached
         for attempt in range(12):
             value = (self._build(entity_type, plain, seq + attempt * 17,
                                  variant=attempt) if geo
                      else self._build(entity_type, plain, seq + attempt * 17,
                                       category=category))
-            if len(value) != len(plain):
+            if len(value) != len(plain) and not (
+                    entity_type == "DATE" and self.date_shift_days):
+                # J-0331：统一偏移模式下 DATE 允许自然变宽（月日进位，如
+                # 5月→12月），不做 _fit 截断/补齐——截断会砍掉「日」破坏
+                # 日期形态。独立漂移分支按构造等长，不受此豁免影响。
                 value = self._fit(value, len(plain))
             # r008（r007 审计 P2 复核）：人名假名不得与原文同姓——
             # 「蒋红波→蒋磊云」假名恰好复用真姓，单字部分泄漏；重试改选。
@@ -514,8 +543,12 @@ class PseudonymGenerator:
                 continue
             if value not in self._used and value != plain:
                 self._used.add(value)
+                if geo:
+                    self._geo_by_plain[plain] = value
                 return value
         # 兜底：全掩码，绝不留原文
+        if geo:
+            self._geo_by_plain[plain] = self._fit("", len(plain))
         return self._fit("", len(plain))
 
     # ------------------------------------------------------------ 分发
@@ -533,11 +566,28 @@ class PseudonymGenerator:
         if entity_type == "USCC":
             return self._fake_uscc(plain, seq)
         if entity_type in ("BANK_CARD", "ACCOUNT"):
+            # r948：IBAN（含字母的银行账号）走同形态等长假名（字母位换字母、
+            # 数字位换数字，保国家码+校验位形态）；r949 扩为含任何非数字
+            # （连字符分组账号 6230-5821-4417 等）都走 _social 保结构——
+            # _fake_luhn 生成纯数字串会丢连字符形态；纯数字卡号仍走 Luhn 假卡。
+            if not plain.isdigit():
+                return self._social(plain, seq)
             return self._fake_luhn(plain, seq)
+        if entity_type == "SECRET":
+            # r949：密码/密钥/验证码——同形态等长（字母位换字母、数字位换
+            # 数字、!@# 等结构字符保留），假名仍是密码形态不残留原文。
+            return self._social(plain, seq)
         if entity_type in ("CASE_NO", "DOC_NO", "PROPERTY_CERT"):
             return self._case_no(plain, seq)
         if entity_type == "SOCIAL":
             return self._social(plain, seq)
+        # r946（J-0332 借鉴项 4/5）：编号族与内网主机名——字母位换字母、
+        # 数字位换数字、-_/. 结构保留（格式保真：HT-2024-0371 假名仍是
+        # 字母数字-连字符形态）。
+        if entity_type == "ID_NO":
+            return self._social(plain, seq)
+        if entity_type == "HOST":
+            return self._fake_host(plain, seq)
         # J-0205/J-0192：证件号族复用「同形态等长」生成（字母位→字母、数字位→数字、
         # 结构字符保留），保持与 SOCIAL 一致的可读形态，不残留原文。
         if entity_type in ("DRIVER_LICENSE", "TAX_ID", "MEDICAL_ID", "PROFESSIONAL_ID",
@@ -557,10 +607,8 @@ class PseudonymGenerator:
             return self._coord(plain, seq)
         if entity_type == "EMAIL":
             return self._email(plain, seq)
-        if entity_type == "ADDRESS":
-            return self._address(plain, seq, variant)
-        if entity_type == "ORG":
-            return self._org(plain, seq, variant)
+        if entity_type in ("ADDRESS", "ORG"):
+            return self._geo_unified(plain, variant)
         if entity_type == "DATE":
             return self._date(plain, seq)
         if entity_type == "AMOUNT":
@@ -596,7 +644,6 @@ class PseudonymGenerator:
         li = [i for i, c in enumerate(plain) if c.isascii() and c.isalpha()]
         if not li:
             return self._fit("", len(plain))
-        n = len(li)
         # 人名：首字母大写其余小写；地名/机构同理
         for pos, i in enumerate(li):
             c = plain[i]
@@ -606,7 +653,6 @@ class PseudonymGenerator:
             else:
                 letter = "abcdefghijklmnopqrstuvwxyz"[_idx(pos + 7, 26)]
             out.append(letter.upper() if upper else letter)
-            last = i
         res = "".join(out)
         # 重组回原文结构（非字母位保留原文）
         rebuilt = list(plain)
@@ -632,7 +678,7 @@ class PseudonymGenerator:
         """
         n = len(seg)
         if n <= 1:
-            return GIVEN_CHARS_1[self._pick(seq, "g1", len(GIVEN_CHARS_1))]
+            return _GIVEN_CHARS_1_GEN[self._pick(seq, "g1", len(GIVEN_CHARS_1))]
         # 复姓优先
         if n >= 4 and seg[:2] in COMPOUND_SURNAMES:
             surname = COMPOUND_SURNAMES[
@@ -644,13 +690,13 @@ class PseudonymGenerator:
         if rest <= 0:
             return seg  # 长度对不上，交回上层 fit
         if rest == 1:
-            given = GIVEN_CHARS_1[self._pick(seq, "g1", len(GIVEN_CHARS_1))]
+            given = _GIVEN_CHARS_1_GEN[self._pick(seq, "g1", len(GIVEN_CHARS_1))]
         elif rest == 2:
-            given = (GIVEN_CHARS_1[self._pick(seq, "ga", len(GIVEN_CHARS_1))]
-                     + GIVEN_CHARS_1[self._pick(seq, "gb", len(GIVEN_CHARS_1))])
+            given = (_GIVEN_CHARS_1_GEN[self._pick(seq, "ga", len(GIVEN_CHARS_1))]
+                     + _GIVEN_CHARS_1_GEN[self._pick(seq, "gb", len(GIVEN_CHARS_1))])
         else:
             given = "".join(
-                GIVEN_CHARS_1[self._pick(seq, "g%d" % i, len(GIVEN_CHARS_1))]
+                _GIVEN_CHARS_1_GEN[self._pick(seq, "g%d" % i, len(GIVEN_CHARS_1))]
                 for i in range(rest)
             )
         return surname + given
@@ -900,6 +946,34 @@ class PseudonymGenerator:
                 out.append(tx)                  # 括号/类别词/其他字符保留
         return "".join(out)
 
+    def _fake_host(self, plain: str, seq: int) -> str:
+        """内网主机名假名（r946）：主机段字母换字母、数字换数字，
+        点结构与最右 TLD（.internal/.corp/.local 等）保真——假名仍是
+        「xxx-yyy01.internal」形态，网管可读、机器可解析。"""
+        parts = plain.split(".")
+        if len(parts) >= 2:
+            head, tail = parts[:-1], parts[-1]
+        else:
+            head, tail = parts, ""
+        out = []
+        for seg in head:
+            buf = []
+            for i, ch in enumerate(seg):
+                if ch.isdigit():
+                    buf.append(self._digits(1, seq + i, first_nonzero=False))
+                elif "a" <= ch <= "z":
+                    buf.append(chr(ord("a") + (seq + i) % 26))
+                elif "A" <= ch <= "Z":
+                    buf.append(chr(ord("A") + (seq + i) % 26))
+                else:
+                    buf.append(ch)
+            out.append("".join(buf))
+        result = ".".join(out + [tail]) if tail else ".".join(out)
+        # 极端兜底：全数字主机段等长数字
+        if result == plain and any(c.isdigit() for c in plain):
+            result = self._digits(len(plain), seq)
+        return result
+
     def _social(self, plain: str, seq: int) -> str:
         """社交通信账号：字母位换字母、数字位换数字、_-/ 结构保留，等长。
 
@@ -1028,36 +1102,32 @@ class PseudonymGenerator:
                 out.append(chr(ord("a") + (seq + i) % 26))
         return "".join(out)
 
-    def _address(self, plain: str, seq: int, variant: int = 0) -> str:
-        """地址假名（r390 可读地名版）：省/市两级用虚构地名，其后一律「某」，等长保版式。
+    def _geo_unified(self, plain: str, variant: int = 0) -> str:
+        """J-0330（r942）：ADDRESS/ORG 统一 geo 假名——假名由 plain 决定，
+        与检出类型完全无关（同文同值，配合 _geo_by_plain 缓存兑现
+        「同批次内同原文同假名」承诺；第三份外部评审 D2 坐实：
+        「蓬莱区」ORG→南州区 / ADDRESS→某某区 两套假名池）。
 
-        用「结构词」定义版式骨架：行政区划层级字（省/市/区/县/镇/乡/街道/村/社区/
-        馆/寨/组/队/路/街/巷/大道/胡同/工业园区/开发区/旗）和门牌字（号/栋/幢/单元/
-        室/楼/层/户/院/排/间）。骨架词原样保留，其余字逐字替换为「某」，保证
-        等长（docx/.doc 版式不跳）。
-
-        例：山东省烟台市蓬莱区大辛店镇 -> 汉东省江城市某某区某某某镇
-            幸福花园3栋2单元101室     -> 某某某某某栋某单元某某某室（无省市）
+        口径按 plain 形态二分（不是按类型；两类各自保持既有锁值行为）：
+        * 含机构结构词（ORG_SUFFIXES/ORG_TYPE_WORDS/大队/政府）→
+          **机构口径**（原 ORG 行为逐字节保持）：无省/市字走 r015
+          地名别名+行业词保留，有省/市字走 r390 省市虚构地名；
+        * 否则（纯区划/地址形态）→ **地址口径**（原 ADDRESS 行为）：
+          省市换虚构地名、内容字「某」、行业词不保留（「文化东街」的
+          「文化」∈行业词表，保留会漏真实街名）。
+        两类只会被各自形态检出，同文两类型并存的只有纯区划短名
+        （「蓬莱区」），其走地址口径→两类型同值。
+        variant>0（撞车重试）改用别名风格真正改值（r007/r395）。
         """
-        return _mask_structure_geo(plain, variant)
-
-    def _org(self, plain: str, seq: int, variant: int = 0) -> str:
-        """机构假名（r390）：与地址同规则——省/市两级虚构地名，其余内容字「某」。
-
-        例：烟台市蓬莱区市场监督管理局 -> 江城市某某区某某某某某某局
-            XX农业科技有限公司        -> 某某某某某某某有限公司（无省市）
-
-        r007：variant>0（撞车重试）且原文无省/市级时改用别名风格——
-        同构机构（XX银行/XX超市）确定性派生会产出同一假名，重试必须
-        真正改值，否则 12 次全同后堕成＊串（详见 _mask_structure_geo）。
-
-        r015：原文**无省/市字**的机构键基础路径也走地名别名风格——
-        全「某」无可读性（用户 2026-11-24 反馈：「烟台环众→某某某某」
-        实测；带市字的键本就有江城市这类假地名锚，无市字的键整串落「某」
-        桶失去全部可读性）。别名等长且随 variant 变化，r395 撞车重试
-        仍能真正改值。有省/市字的键维持 r390 口径不变。
-        """
-        alias_base = "省" not in plain and "市" not in plain
+        if _DOORPLATE_RE.search(plain):
+            alias_base = False
+            industry_keep = False
+        elif _ORG_FORM_RE.search(plain):
+            alias_base = "省" not in plain and "市" not in plain
+            industry_keep = True
+        else:
+            alias_base = False
+            industry_keep = False
         if variant:
             alt = _mask_structure_geo(plain, variant, alias_content=True,
                                       industry_keep=True)
@@ -1065,7 +1135,22 @@ class PseudonymGenerator:
                 return alt
         return _mask_structure_geo(plain, variant,
                                    alias_content=alias_base,
-                                   industry_keep=True)
+                                   industry_keep=industry_keep)
+
+    def _shift_date(self, y: int, mo: int, d: int):
+        """J-0331：统一偏移——真实历法平移 date_shift_days 天。
+
+        返回 (year, month, day)；非法日历（如 2 月 30 日，OCR 坏值）返回
+        None，调用方回退独立漂移。datetime 局部导入避免模块级开销。
+        """
+        days = getattr(self, "date_shift_days", 0)
+        from datetime import date as _date_cls, timedelta as _td
+        try:
+            base = _date_cls(y, mo, d)
+        except ValueError:
+            return None
+        shifted = base + _td(days=days)
+        return shifted.year, shifted.month, shifted.day
 
     def _date(self, plain: str, seq: int) -> str:
         """日期：保持 年/月/日 结构与其余分隔符，数字位替换。
@@ -1077,6 +1162,9 @@ class PseudonymGenerator:
         月日 1-2 位）以维持整体等长。解析失败（非日期形态）时回退
         逐位替换，保证任何输入都有输出。
         """
+        # r940：防御式读取——测试存在 __new__ 绕过 __init__ 的构造路径，
+        # 实例属性不可假设存在。
+        shift = getattr(self, "date_shift_days", 0)
         m = re.match(r"^(\d{4})\s*(\D{1,2})\s*(\d{1,2})\s*(\D{1,2})\s*(\d{1,2})(日?)$", plain)
         if m is None:
             # r008：年月形态（无日）——「自2025年4月至…」的起始年月。
@@ -1086,6 +1174,15 @@ class PseudonymGenerator:
             if m_ym is not None:
                 y, sep1, mo = (int(m_ym.group(1)), m_ym.group(2),
                                int(m_ym.group(3)))
+                # J-0331：统一偏移——年月形态按当月 1 日平移后取年月。
+                # 注意年月形态无「日」信息：偏移未跨月时平移值与原值相同
+                #（value==plain 会被去重拒绝→重试耗尽→打码），故此时回退
+                # 独立漂移（该值时间线近似，安全兜底优先）。
+                if shift:
+                    _s = self._shift_date(y, mo, 1)
+                    if _s is not None and (_s[0], _s[1]) != (y, mo):
+                        return (f"{_s[0]:04d}{sep1}"
+                                f"{_s[1]:0{len(m_ym.group(3))}d}月")
                 y_span = max(2, 2025 - 1920 + 1)
                 y2 = 1920 + (y - 1920 + seq * 37 + 5) % y_span
                 mo2 = (mo - 1 + seq * 5 + 2) % min(
@@ -1103,6 +1200,30 @@ class PseudonymGenerator:
             if m_dt is not None:
                 g = m_dt.groups()
                 y, mo, d = int(g[0]), int(g[2]), int(g[4])
+                # J-0331：统一偏移——日期部分平移；时刻（时不含日期信息）
+                # 原样保留以维持时间线可读；「至…」区间第二日期以首日期
+                # 平移后年份推算（跨年区间近似），非法日历回退独立漂移。
+                if shift:
+                    _s = self._shift_date(y, mo, d)
+                    if _s is not None:
+                        sy, smo, sd = _s
+                        out = (f"{sy:04d}{g[1]}{smo:0{len(g[2])}d}"
+                               f"{g[3]}{sd:0{len(g[4])}d}日")
+                        if g[5]:
+                            out += f"{g[5]}时" + (f"{g[6]}分" if g[6] else "")
+                        if g[7]:
+                            _sb = (self._shift_date(sy, int(g[7]), int(g[9]))
+                                   or self._shift_date(sy + 1, int(g[7]),
+                                                       int(g[9])))
+                            if _sb is not None:
+                                out += (f"至{_sb[1]:0{len(g[7])}d}{g[8]}"
+                                        f"{_sb[2]:0{len(g[9])}d}日")
+                                if g[10]:
+                                    out += (f"{g[10]}时"
+                                            + (f"{g[11]}分" if g[11] else ""))
+                                return out
+                        return out
+                    # 非法日历（OCR 坏值）→ 落回下方独立漂移
                 y_span = max(2, 2025 - 1920 + 1)
                 y2 = 1920 + (y - 1920 + seq * 37 + 5) % y_span
                 mo2 = (mo - 1 + seq * 5 + 2) % min(
@@ -1139,6 +1260,16 @@ class PseudonymGenerator:
             int(m.group(1)), m.group(2), int(m.group(3)),
             m.group(4), int(m.group(5)), m.group(6),
         )
+        # J-0331（r940）：统一偏移模式——同批所有日期平移同一 N 天（N 由
+        # session_salt 确定性派生，见 engine）。真实历法平移保证产物恒为
+        # 合法日期；月日按原位宽格式化，进位时自然变宽（如 5月→12月），
+        # 版式或轻微移动（opt-in 明示代价）。非法日历（OCR 坏值）回退下方
+        # 独立漂移。
+        if shift:
+            _s = self._shift_date(y, mo, d)
+            if _s is not None:
+                return (f"{_s[0]:04d}{sep1}{_s[1]:0{len(m.group(3))}d}"
+                        f"{sep2}{_s[2]:0{len(m.group(5))}d}{tail}")
         # 年：在 [1920, 2025] 内确定性漂移，保持 4 位。
         # r392（P1，IMA 噪声）：上界原为 2099，假生日会漂出「2094 年出生」
         # 这类未来值；r398（协作机复核）：上界不得随 date.today() 变化，
@@ -1248,6 +1379,19 @@ _ORG_INDUSTRY_WORDS = frozenset((
 # 长词优先（「农产品」先于「产品」），单条交替正则一次扫描。
 _ORG_INDUSTRY_RE = re.compile(
     "|".join(sorted(map(re.escape, _ORG_INDUSTRY_WORDS), key=len, reverse=True)))
+
+# J-0330（r942）：机构形态词——geo 统一口径的判定依据。plain 含任一机构
+# 结构词（后缀/类型词/大队/政府）即按机构口径（原 ORG 行为：r015 别名按
+# 省市字判定+行业词保留）；否则按地址口径（原 ADDRESS 行为：内容字某化、
+# 行业词不保留防「文化东街」类泄漏）。「大队」「政府」不在两表中，实测
+# 锁值（北京海淀区…执法大队/昌黎县人民政府）须按机构口径，显式补充。
+_ORG_FORM_WORDS = (list(ORG_SUFFIXES) + list(_ORG_TYPE_WORDS)
+                   + ["大队", "政府"])
+_ORG_FORM_RE = re.compile(
+    "|".join(sorted(map(re.escape, _ORG_FORM_WORDS), key=len, reverse=True)))
+# 门牌形态优先：含「数字+门牌尾」即地址口径——「文化东街56号院」的「院」
+# 撞机构类型词（医院/法院的「院」），门牌语境下须按地址口径脱「文化」。
+_DOORPLATE_RE = re.compile(r"\d+\s*(?:号|栋|幢|单元|室|楼|层|户|院|排|间)")
 
 # 按长度降序排列：`|`  Alternation 在每一匹配位置先试长的，
 # 保证「工业园区」先于「区」、「市政府」先于「市」。

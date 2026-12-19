@@ -59,7 +59,7 @@ PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>不动脱敏 · 网页版</title>
+<title>走马楼 · 网页版</title>
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
@@ -113,7 +113,7 @@ PAGE = r"""<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>不动脱敏 · 网页版</h1>
+  <h1>走马楼 · 网页版</h1>
   <div class="sub">本机离线运行，文件不上传任何外部服务器。两个标签页：脱敏 / 还原。</div>
 
   <div class="tabs">
@@ -1931,6 +1931,12 @@ class _Handler(BaseHTTPRequestHandler):
         """r359：错误 JSON 统一中文编码——前端 htmlEscape(data.error) 直接显示它。"""
         self._send(code, json.dumps(
             {"ok": False, "error": message}, ensure_ascii=False).encode("utf-8"))
+
+    def do_OPTIONS(self):
+        # r936：兑现 _send 注释承诺——CORS 预检统一 403（本机单用户服务
+        # 无跨域需求；此前 do_OPTIONS 缺失，BaseHTTPRequestHandler 默认
+        # 501 也能挡预检，但与注释不符，补齐实现）。
+        self._send_error(403, "本服务仅限本机同源访问。")
 
     def do_GET(self):
         parsed = urlparse(self.path)

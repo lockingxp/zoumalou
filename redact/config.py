@@ -34,6 +34,11 @@ ENTITY_LABELS: Dict[str, str] = {
     "AMOUNT": "金额",
     "DOC_NO": "文书/证据编号",
     "SOCIAL": "微信/QQ/社交账号",
+    # r946（J-0332 借鉴项 4/5）：编号族与内网主机名
+    "ID_NO": "编号（病历号/工号/合同编号等）",
+    "HOST": "内网主机名",
+    # r949（J-0332 借鉴项 10/11）：账号与密码族
+    "SECRET": "密码/密钥/验证码",
     "PROPERTY_CERT": "权属证书编号",
     "COORD": "经纬度坐标",
     # J-0205/J-0192：证件号族补全（默认关，需证件语境词守卫）
@@ -86,11 +91,21 @@ DEFAULT_ENABLED: List[str] = [
     "URL",
     "IP_ADDR",
     "PASSPORT",
+    # r949（J-0332 借鉴项 10）：银行/对公账号——标签+IM handle+连接串 user
+    # 三路（blind3 漏 40/46）；顺序须与 ENTITY_LABELS 声明序一致（webgui
+    # 默认勾选测试按序比对）。
+    "ACCOUNT",
     "DOC_NO",
     "SOCIAL",
+    # r946（J-0332 借鉴项 4/5）：编号族（病历号/工号/合同编号等）与内网
+    # 主机名——blind3 实测 ID_NO 漏 67/68、HOST 漏 54/55 的主力解药。
+    "ID_NO",
+    "HOST",
+    # r949（J-0332 借鉴项 11）：密码/密钥/验证码族（blind3 漏 32/41）
+    "SECRET",
 ]
 
-OPTIONAL_ENTITIES: List[str] = ["DATE", "AMOUNT", "ACCOUNT", "PROPERTY_CERT", "COORD",
+OPTIONAL_ENTITIES: List[str] = ["DATE", "AMOUNT", "PROPERTY_CERT", "COORD",
                                 # r612：司法监察系默认关（不脱敏），显式勾选才脱敏；
                                 # 自定义正则 CUSTOM 不在此列（非识别器）。
                                 "JUDICIAL_NAME",
@@ -143,6 +158,7 @@ PLACEHOLDER_LABELS: Dict[str, str] = {
     "IP_ADDR": "IP地址",
     "PASSPORT": "护照号",
     "SOCIAL": "社交账号",
+    "SECRET": "密码",
     "DATE": "日期",
     "AMOUNT": "金额",
     "COORD": "坐标",
@@ -540,6 +556,16 @@ class RedactConfig:
     # 取值，不改变识别/版式/一致性；须重跑 e2e 基线（恢复为无盐基线）。
     pseudonym_randomize: bool = True
 
+    # J-0331（r940）：日期统一偏移模式（OpenMed shift_dates 借鉴）。
+    # False（默认）= 现行为：每个日期独立确定性漂移（抗链接性更强）。
+    # True = 同批所有日期平移同一 N 天（N 由 session_salt 确定性派生，
+    # 范围 [-3650, 3650]）——绝对日期隐藏，但批内时间线间隔保留（立案→
+    # 调查→处罚的执法时限合理性可核，临床/案件时间线有证据意义）。
+    # 权衡：统一偏移牺牲部分抗链接性（攻击者可用批内多个已知日期差分
+    # 估计偏移量），换时间线保真；月日字段进位时自然变宽（5月→12月），
+    # 版式或轻微移动。默认关，零行为变化；开启改变产物须重跑 e2e。
+    date_unified_shift: bool = False
+
     # r196：大批量（自动子进程分片）阈值——文件总数 ≥ 此值即自动启用
     # 短生命周期子进程分片（直击 r171 长驻进程 native 内存累积根因）。
     # 原硬常量 CHUNK_DIR_AUTO=200 改为可配置：调低更早切子进程（低内存机
@@ -561,6 +587,11 @@ class RedactConfig:
     # r362：是否生成并落盘「脱敏报告.txt」。默认 True（维持既有行为）；
     # 关闭后控制台/界面报告展示不受影响，只是不在输出根写报告文件。
     write_report: bool = True
+    # J-0309（r922）：密级标识检测——含「绝密/机密/秘密/内部资料/工作秘密」
+    # 的文件默认只告警（报告列出类别计数，零明文）；开启本开关则在预扫描
+    # 阶段阻断该文件（不写产物、不建映射），防密件静默脱敏后随稿外流。
+    # 默认 False 保证零行为变化。密级标识本身是合规标记，不参与替换。
+    block_secret: bool = False
     # r362：是否对文件名/文件夹名里的敏感实体做脱敏。r410 起默认 True
     # （r001/r002 连续两轮真实案卷审计确认：产物文件名沿用源 basename 时，
     # 当事人字号/姓名随文件名明文外泄，正文已假名化而文件名可反推主体——
