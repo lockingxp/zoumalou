@@ -394,7 +394,7 @@ _ORG_PROSE_MARKS = (
     # ADDRESS 长串（函询为公文动词）；「全资子公司/控股子公司」单独成
     # ORG（完整机构名须含公司字号，全资/控股是关系描述词）；「近期我
     # 公司」（近期为时间副词）
-    " 函询 全资 控股 参股 近期"
+    " 函询 全资 控股 参股 近期 质押"
 )
 _ORG_PROSE_MARK_RE = re.compile("|".join(_ORG_PROSE_MARKS.split()))
 
