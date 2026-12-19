@@ -146,8 +146,8 @@ def _origin_ok(origin) -> bool:
 # DeprecationError 并丢弃文件，且破坏「默认产物逐字节不变」红线，故冻结在 6.x。
 # 硬口径同 PDFium：只读 importlib.metadata，不联网、不写文件、异常回退 unknown。
 # ============================================================================
-PYPDF_MIN_VERSION = (6, 21, 4)
-PYPDF_MIN_VERSION_STR = "6.21.4"
+PYPDF_MIN_VERSION = (7, 2, 0)
+PYPDF_MIN_VERSION_STR = "7.2.0"
 
 
 @dataclass(frozen=True)
