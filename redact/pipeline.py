@@ -124,7 +124,7 @@ def _red_seal_recovered_total() -> int:
 
 # ---------------------------------------------------------------- 脱敏日志落盘
 #
-# r85（用户指令）：脱敏日志要保存在「不动脱敏目录下的 log 文件夹」。
+# r85（用户指令）：脱敏日志要保存在「走马楼目录下的 log 文件夹」。
 # GUI 与 CLI 共用 pipeline.run，在此统一 tee：每条日志既走原 log 回调
 # （GUI 显示 / CLI 控制台），也追加到 log/脱敏日志_YYYYMMDD_HHMMSS.txt。
 # 一次运行一个文件；多 worker 线程用锁保证字节完整。
@@ -281,7 +281,7 @@ def _attach_output_audit(grp: "BatchReport", mapping,
 
     刻意放在 group 循环末尾而不是 _dispatch 里：① 避免并发遍历
     MappingStore.entries；② 看到的是全部产物写入后的最终状态；
-    ③ 不动脱敏热路径，spans / 映射表 / 产物字节全部零变化。
+    ③ 走马楼热路径，spans / 映射表 / 产物字节全部零变化。
 
     r98：自检索引（原文键 + 每个键的全部假名）在这里只构建一次并在循环里
     复用，不再每个产物重复遍历整个 MappingStore。
@@ -475,6 +475,10 @@ class BatchReport:
     red_seal_recovered: int = 0
     # r450：未脱敏的扫描页数（>0 表示原扫描页含未脱敏信息已保留，禁止外发）
     scan_unredacted: int = 0
+    # J-0309（r922）：检出密级标识的文件数与类别计数（只含固定类别名与整数，
+    # 零原文零路径片段）。>0 表示这批含密件，须按保密制度处置，禁止径直外发。
+    secret_files: int = 0
+    secret_bars: str = ""
     # r88：本次自适应档的决策信息（档位 / 理由 / 机器画像）
     ner_info: dict = field(default_factory=dict)
     mapping_files: List[str] = field(default_factory=list)
@@ -528,7 +532,7 @@ class BatchReport:
 
         lines: List[str] = []
         lines.append("=" * 60)
-        lines.append("不动脱敏报告")
+        lines.append("走马楼报告")
         lines.append("=" * 60)
         lines.append(f"处理文件数：{len(self.results)}（成功 {self.ok_count}"
                      + (f"，取消 {self.skipped_count}（未产出）" if self.skipped_count else "")
@@ -643,6 +647,13 @@ class BatchReport:
                          % ("仅内置词典" if self.ner_info.get("combo") == "dict"
                             else "词典 + thulac"))
             lines.append("  理由：%s" % self.ner_info.get("reason", ""))
+            lines.append("")
+        if self.secret_files:
+            lines.append("--- ⛔ 密级标识告警（含密件，禁止径直外发）---")
+            lines.append(f"  本批有 {self.secret_files} 个文件检出密级标识：{self.secret_bars}")
+            lines.append("  密级标记属合规红线，脱敏只清个人隐私、不改变文件密级。")
+            lines.append("  含密件须按本单位保密制度履行定密/解密/审批流程后再处置；")
+            lines.append("  本栏仅含固定类别名与计数，不含任何原文片段或位置。")
             lines.append("")
         if self.degraded_ocr:
             lines.append("--- ⚠ 资源受限提示（有图因内存不足降级识别，可能漏脱）---")
@@ -1411,69 +1422,95 @@ def _dispatch(src: str, dst: str, engine, mapping, cfg, log,
             res.replaced = docx_handler.redact_docx(src, dst, engine, mapping, cfg, log)
             res.ok = True
         elif kind == "word_ole":
-            if cfg.use_com and ole_handler.try_com_convert(src, dst + ".tmp.docx", log):
-                tmp_docx = dst + ".tmp.docx"
-                tmp_out = dst + ".tmp2.docx"
-                try:
-                    n = docx_handler.redact_docx(
-                        tmp_docx, tmp_out, engine, mapping, cfg, log)
-                    if getattr(cfg, "doc_keep_legacy", False):
-                        # r535 原路径保留：用户要求输出 .doc 原格式时，转回
-                        # OLE .doc（dst 名随 OUTPUT_EXT_MAP 是 .docx，此处
-                        # 换 .doc 后缀，产物名实一致）。
-                        dst_doc = os.path.splitext(dst)[0] + ".doc"
-                        if ole_handler.try_com_convert_back(tmp_out, dst_doc, log):
-                            res.replaced = n
-                            res.ok = True
-                            res.output = dst_doc
-                            res.notes.append("经本机 WPS/Word 转换处理（保留 .doc 原格式）")
+            # 2026-12-18 用户令「强制转 docx」：Linux 无 COM，用 ole_to_docx
+            # 纯 Python 重建 docx 后交 docx 管线——文本走 process_xml、内嵌
+            # 图片走 image_handler OCR 涂黑（等长替换路径无法脱敏图片）。
+            # 重建失败才回退既有字节码等长替换；Windows COM 路径完全不变。
+            _linux_rebuilt = False
+            if os.name != "nt":
+                from .formats import ole_to_docx
+                _tmp_rebuild = dst + ".rebuild.docx"
+                if ole_to_docx.convert(src, _tmp_rebuild, log):
+                    try:
+                        # 中间 docx 含原文，必须在同流程内脱敏落位，绝不外发。
+                        res.replaced = docx_handler.redact_docx(
+                            _tmp_rebuild, dst, engine, mapping, cfg, log)
+                        res.ok = True
+                        res.output = dst
+                        res.notes.append(
+                            "Linux 纯 Python 重建 docx 处理（文本脱敏 + 内嵌图片 OCR 涂黑）")
+                        _linux_rebuilt = True
+                    finally:
+                        try:
+                            if os.path.isfile(_tmp_rebuild):
+                                os.remove(_tmp_rebuild)
+                        except OSError as exc:
+                            res.notes.append(
+                                f"中间 docx 清理失败：{os.path.basename(_tmp_rebuild)}（{exc}）")
+            if not _linux_rebuilt:
+                if cfg.use_com and ole_handler.try_com_convert(src, dst + ".tmp.docx", log):
+                    tmp_docx = dst + ".tmp.docx"
+                    tmp_out = dst + ".tmp2.docx"
+                    try:
+                        n = docx_handler.redact_docx(
+                            tmp_docx, tmp_out, engine, mapping, cfg, log)
+                        if getattr(cfg, "doc_keep_legacy", False):
+                            # r535 原路径保留：用户要求输出 .doc 原格式时，转回
+                            # OLE .doc（dst 名随 OUTPUT_EXT_MAP 是 .docx，此处
+                            # 换 .doc 后缀，产物名实一致）。
+                            dst_doc = os.path.splitext(dst)[0] + ".doc"
+                            if ole_handler.try_com_convert_back(tmp_out, dst_doc, log):
+                                res.replaced = n
+                                res.ok = True
+                                res.output = dst_doc
+                                res.notes.append("经本机 WPS/Word 转换处理（保留 .doc 原格式）")
+                            else:
+                                os.replace(tmp_out, dst)
+                                res.replaced = n
+                                res.ok = True
+                                res.notes.append(
+                                    "转回 .doc 失败，已输出 .docx 内容")
                         else:
+                            # r535 默认：产物保留现代 .docx 格式（dst 已随
+                            # OUTPUT_EXT_MAP 映射为 .docx，直接落位，不再转回
+                            # 旧格式二次有损转换）。
                             os.replace(tmp_out, dst)
                             res.replaced = n
                             res.ok = True
-                            res.notes.append(
-                                "转回 .doc 失败，已输出 .docx 内容")
-                    else:
-                        # r535 默认：产物保留现代 .docx 格式（dst 已随
-                        # OUTPUT_EXT_MAP 映射为 .docx，直接落位，不再转回
-                        # 旧格式二次有损转换）。
-                        os.replace(tmp_out, dst)
-                        res.replaced = n
-                        res.ok = True
-                        res.notes.append("经本机 WPS/Word 转换处理，已输出 .docx")
-                finally:
-                    # r94：异常路径也必须清理。tmp_docx 是转换后的原始
-                    # .docx，含未脱敏原文，残留会污染输出目录并泄露原文。
-                    for p in (tmp_docx, tmp_out):
-                        try:
-                            if os.path.isfile(p):
-                                os.remove(p)
-                        except OSError as exc:
-                            res.notes.append(
-                                f"临时文件清理失败：{os.path.basename(p)}（{exc}）")
-            else:
-                # r612：.doc 默认已走 COM 转换→docx 路径；本机无 WPS/Word
-                # 回退 OLE 字节码时，apply_spans_to_chars 默认
-                # pad_equal_length=True 会把占位值等长补齐（截断/填＊），
-                # OLE 偏移表不受影响——故占位符模式**不再 fail-closed**。
-                # 代价：该回退分支的占位值可能被截断（如「人名1」→「人＊」），
-                # 可读性下降但产物可交付、结构安全；note 明确告知。
-                # r535：本机无 WPS/Word（或转换超时）回退字节码等长替换——
-                # 产物是 OLE .doc 内容，dst 名随映射表是 .docx，改名 .doc
-                # 保持名实一致；res.output 同步指向实际产物（r443 outputs
-                # 登记与 find_output 回退链均按实际落点识别）。
-                dst_ole = os.path.splitext(dst)[0] + ".doc"
-                n, notes = ole_handler.redact_ole(src, dst_ole, engine, mapping,
-                                                  cfg, log)
-                res.replaced = n
-                res.notes.extend(notes)
-                if getattr(cfg, "strategy", "") == "placeholder":
-                    res.notes.append(
-                        "本机无 WPS/Word，.doc 走等长字节码回退；"
-                        "占位符值已按原文长度补齐（可能被截断），如需完整"
-                        "占位形态请先转存 .docx 或启用 WPS/Word 转换")
-                res.ok = True
-                res.output = dst_ole
+                            res.notes.append("经本机 WPS/Word 转换处理，已输出 .docx")
+                    finally:
+                        # r94：异常路径也必须清理。tmp_docx 是转换后的原始
+                        # .docx，含未脱敏原文，残留会污染输出目录并泄露原文。
+                        for p in (tmp_docx, tmp_out):
+                            try:
+                                if os.path.isfile(p):
+                                    os.remove(p)
+                            except OSError as exc:
+                                res.notes.append(
+                                    f"临时文件清理失败：{os.path.basename(p)}（{exc}）")
+                else:
+                    # r612：.doc 默认已走 COM 转换→docx 路径；本机无 WPS/Word
+                    # 回退 OLE 字节码时，apply_spans_to_chars 默认
+                    # pad_equal_length=True 会把占位值等长补齐（截断/填＊），
+                    # OLE 偏移表不受影响——故占位符模式**不再 fail-closed**。
+                    # 代价：该回退分支的占位值可能被截断（如「人名1」→「人＊」），
+                    # 可读性下降但产物可交付、结构安全；note 明确告知。
+                    # r535：本机无 WPS/Word（或转换超时）回退字节码等长替换——
+                    # 产物是 OLE .doc 内容，dst 名随映射表是 .docx，改名 .doc
+                    # 保持名实一致；res.output 同步指向实际产物（r443 outputs
+                    # 登记与 find_output 回退链均按实际落点识别）。
+                    dst_ole = os.path.splitext(dst)[0] + ".doc"
+                    n, notes = ole_handler.redact_ole(src, dst_ole, engine, mapping,
+                                                      cfg, log)
+                    res.replaced = n
+                    res.notes.extend(notes)
+                    if getattr(cfg, "strategy", "") == "placeholder":
+                        res.notes.append(
+                            "本机无 WPS/Word，.doc 走等长字节码回退；"
+                            "占位符值已按原文长度补齐（可能被截断），如需完整"
+                            "占位形态请先转存 .docx 或启用 WPS/Word 转换")
+                    res.ok = True
+                    res.output = dst_ole
         elif kind == "sheet":
             # .xlsx 走 XML 直改；.xlsm 含宏，保留宏部件（vbaProject）不处理
             res.replaced = xlsx_handler.redact_xlsx(src, dst, engine, mapping, cfg, log)
@@ -1753,7 +1790,9 @@ def _default_workers() -> int:
     """
     cpu = os.cpu_count() or 1
     if cpu <= 4:
-        return min(cpu, 3)
+        from .cpu_tier import scale_workers
+
+        return scale_workers(min(cpu, 3))
     total_gb = 16.0
     try:
         import ctypes
@@ -1775,7 +1814,9 @@ def _default_workers() -> int:
         total_gb = stat.ullTotalPhys / (2**30)
     except Exception:
         pass
-    return min(cpu, 8 if total_gb <= 16 else 12)
+    from .cpu_tier import scale_workers
+
+    return scale_workers(min(cpu, 8 if total_gb <= 16 else 12))
 
 
 def _apply_ort_thread_tuning(workers: int) -> None:
@@ -1863,9 +1904,9 @@ def run(inputs: Sequence[str], cfg: RedactConfig,
     if not cfg.session_salt:
         import secrets as _secrets
         # r341：关闭批次随机化 → 明确无盐（""），退回 r201 确定性派生；
-        # 开启时可选环境变量 ACALA_SESSION_SALT 供跨任务对照固定盐。
+        # 开启时可选环境变量 ZOUMALOU_SESSION_SALT 供跨任务对照固定盐。
         if getattr(cfg, "pseudonym_randomize", True):
-            cfg.session_salt = (os.environ.get("ACALA_SESSION_SALT")
+            cfg.session_salt = (os.environ.get("ZOUMALOU_SESSION_SALT")
                                 or _secrets.token_hex(16))
         else:
             cfg.session_salt = ""
@@ -1991,6 +2032,41 @@ def run(inputs: Sequence[str], cfg: RedactConfig,
                                  formula_seed=formula_seed)
         grp = BatchReport(started=report.started)
         grp.groups = [root]
+
+        # J-0309（r922）：密级标识入口检测。含密件默认只告警（记入报告，
+        # 不参与替换、零明文）；cfg.block_secret=True 时从本组剔除，不预扫描、
+        # 不建映射、不写产物——防密件静默脱敏后随稿外流。
+        try:
+            from .secret_marker import detect_secret_markers as _dsm
+        except Exception:
+            _dsm = None
+        secret_tally: Dict[str, int] = {}
+        secret_file_count = 0
+        blocked_files = set()
+        if _dsm is not None:
+            for src, _dst in items:
+                try:
+                    _hits = {}
+                    for folded in _prescan_folded(src):
+                        for _cat, _n in _dsm(folded.folded).items():
+                            _hits[_cat] = _hits.get(_cat, 0) + _n
+                    if _hits:
+                        secret_file_count += 1
+                        for _cat, _n in _hits.items():
+                            secret_tally[_cat] = secret_tally.get(_cat, 0) + _n
+                        if getattr(cfg, "block_secret", False):
+                            blocked_files.add(src)
+                            _log(f"⛔ 阻断含密件：{os.path.basename(src)}"
+                                 f"（类别 {','.join(sorted(_hits))}，本文件不脱敏不外发）")
+                except Exception as exc:
+                    _log(f"密级检测跳过 {os.path.basename(src)}：{exc}")
+        if blocked_files:
+            items = [(s, d) for s, d in items if s not in blocked_files]
+            _log(f"密级阻断：本组 {len(blocked_files)} 个含密件已排除，其余照常处理")
+        if secret_file_count:
+            grp.secret_files = secret_file_count
+            grp.secret_bars = "、".join(
+                f"{k}×{v}" for k, v in sorted(secret_tally.items()))
 
         # r013：两遍处理——先全量探测建全映射，再统一替换。
         # 单遍处理下映射键随文件处理逐个建立：后面的文件建立的键（裸地名
@@ -2191,6 +2267,11 @@ def run(inputs: Sequence[str], cfg: RedactConfig,
                                         grp.watermark_dropped)
         report.red_seal_recovered = max(report.red_seal_recovered,
                                         grp.red_seal_recovered)
+        # J-0309：密级命中跨输出根累加（每个文件只属一组，累加不重复）
+        report.secret_files += grp.secret_files
+        if grp.secret_bars:
+            report.secret_bars = (report.secret_bars + "、" + grp.secret_bars
+                                  if report.secret_bars else grp.secret_bars)
         report.groups.append(root)
 
     report.strategy = cfg.strategy

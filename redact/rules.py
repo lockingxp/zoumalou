@@ -192,10 +192,14 @@ _NICK_GIVEN = "凯杰燕宇葵琳东强伟敏静丽红娟磊洋勇超飞鑫波�
 _NICK_BASE_CLS = "[" + "".join(sorted(set("".join(SURNAMES) + _NICK_GIVEN))) + "]"
 _NICK_TITLE = (
     r"(?:总(?!结|计|共|体|额|量|部|行|监|裁|经理|公司)"
-    r"|姐|哥|老板|先生|女士|小姐|行长|董(?!事长?秘)|工|律师|经理|医生"
+    r"|姐|哥|老板|先生|女士|小姐|行长|董(?!事)|工|律师|经理|医生"
     # r953：主任/总监——李主任/郭主任/吴总监类（姓字+称谓；「班主任」的
     # 「班」是姓字！停用词挡）；律/法官——周律/许律/方法官类（X+律 的
     # 「纪律」复词由停用词挡；X+法官 的「法」非姓字天然不命中）。
+    # r955 审计 P2：董 的负向断言收紧——原 董(?!(事长?秘)) 只挡「事秘/
+    # 事长秘」，「向董事会」「公司董事会」的「向董/司董」（姓字+董称谓
+    # 形态）仍命中（0.55）。董 作为称谓仅指「王董」类董事本人，后跟
+    # 「事」必是董事/董事会/董事长机构语，一律不命中。
     r"|主任|总监|律|法官)"
 )
 RE_NICKNAME = re.compile(
@@ -279,10 +283,15 @@ RE_RESPONSIBLE_CTX = re.compile(
 
 # r954 审计 P2：负责人/经营者类标签后可接证件与材料词（行文语态
 # 「经营者身份证照片」），不是人名栏。只收与真实人名无冲突的词。
+# r955 审计 P2（章程类语料实测）：「监事主持」「监事召集」类——标签
+# 「监事」后跟动词/公文词（0.92），一并入表。
 _RESPONSIBLE_VALUE_DENY = frozenset({
     "身份证", "护照", "驾驶证", "行驶证", "许可证", "执照",
     "号码", "照片", "证件", "信息", "电话", "住址", "地址",
     "签字", "签章", "盖章", "意见", "姓名", "名称",
+    "主持", "召集", "出席", "列明", "载明", "明确", "切实",
+    "延期", "提名", "选举", "报告", "书面", "现金", "职务",
+    "人数", "组成", "通过", "批准", "审议", "披露",
 })
 
 # ---------------------------------------------------------------- 规则结果
@@ -1192,6 +1201,28 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
                 if any(h.start < _e and h.end > _s for h in hits):
                     continue  # 与既有候选重叠，不重复登记
                 hits.append(RuleHit("PERSON", _s, _e, folded[_s:_e], _h.score))
+        # J958（J-0343，噪声 rj957 实证）：段落换行切断的「X某」形态
+        # 补召——J762 短行门控外的长行切断场景（「司\n某」5 处全漏：
+        # 金融执法文书匿名形态「司某/王某」被排版换行拆开，fold 保留
+        # CJK 间换行、RE_PERSON 字符类不含换行检测层不接，与 r632 ORG
+        # 同构）。误连守卫：第二字锚定「某」——司法匿名化强模式
+        # （X某/X某X），非「某」结尾的 2 字跨行不补（r016 风险不破）。
+        # 性能：正则级扫描（不做全量 _scan_persons 去换行视图，J761
+        # 实测 -55% 教训），仅 folded 含换行时执行，无换行零开销。
+        # 分数对齐主路 2 字人名 0.60；与既有候选重叠让位。
+        if "\n" in folded:
+            for _m in re.finditer(r"([一-龥])\r?\n(某)", folded):
+                _s, _e = _m.start(), _m.end()
+                if any(h.start < _e and h.end > _s for h in hits):
+                    continue  # 与既有候选重叠，不重复登记（r959 审计：
+                    # 幂等防御——删后重复候选被 engine 仲裁消解，行为层
+                    # 不可区分；保留为性能优化少生成候选）
+                hits.append(RuleHit("PERSON", _s, _e,
+                                    folded[_s:_e], 0.60))
+                # r959 审计记档：常用词守卫（去换行后 in _common_words_active）
+                # 已删——X某 2 字形态在常用词表中为零（守卫条件永假死代码）；
+                # 「某」字尾组合不产生常用词（某些/某天为某开头），r016 误连
+                # 面由「某」锚本身约束。
         # r944（J-0332 借鉴项 2）：昵称/称呼形态（老李/小张/王总/李姐）。
         # 与 ORG/ADDRESS 区间重叠让位（公司名内「X总」形态不当地址人名）。
         # 分数双轨：老/小分支 0.6（压主路径跨词误抓「李今天」），称谓分支
@@ -1212,6 +1243,20 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # 真人名形态，前缀检查会误杀（blind3 legal 域实证）。
             if nick in _common_words_active() or (
                     nick[0] in "老小晓阿" and nick[:2] in _common_words_active()):
+                continue
+            # r955 审计 P2（章程类语料实测）：左界守卫——「审计总计」的
+            # 「计总」（计∈姓+总称谓）、「提高工作效率」的「高工」（高+
+            # 工称谓）、「涂料施工」的「施工」：候选首字与前一字构成高频
+            # 词（审计/提高/施工本身）即跨词切片，不是称谓昵称。
+            if s > 0:
+                _left_bi = folded[s - 1] + nick[0]
+                if _left_bi not in _HF_NAME_OK_WORDS and (
+                        _left_bi in _HF_DICT_WORDS
+                        or _left_bi in _common_words_active()):
+                    continue
+            # r955 补：候选整体即高频词（「涂料工程施工」的「施工」——
+            # 施∈姓+工称谓，词首起点左界守卫够不到）。
+            if nick in _HF_DICT_WORDS and nick not in _HF_NAME_OK_WORDS:
                 continue
             score = 0.60 if nick[0] in "老小" else 0.55
             hits.append(RuleHit("PERSON", s, e, nick, score))
@@ -1256,7 +1301,9 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # 而非人名（0.92 高分入映射表后，known 路把全卷「身份证号码/
             # 身份证照片」都换成同一假名，r954 实测 6 处）。标签后接证件
             # /材料词 = 叙述语态，不是人名栏。
-            if name in _RESPONSIBLE_VALUE_DENY:
+            # r955：高频词典词并入同一守卫（「监事主持」「监事召集」类，
+            # 章程语料 replaced=1484/2477 的主力源之一）。
+            if name in _RESPONSIBLE_VALUE_DENY or name in _HF_DICT_WORDS:
                 continue
             hits.append(RuleHit("PERSON", s, e, name, 0.92))
 
