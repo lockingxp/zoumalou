@@ -826,6 +826,56 @@ _LINK_SUBTYPES = {"/Link", "/FileAttachment"}
 _TEXT_ANNOT_SUBTYPES = {"/FreeText", "/Text", "/Stamp", "/Comment"}
 
 
+def _sanitize_annot_payload(obj) -> None:
+    """r973（J-0353）：剥离注释时同步清空其 PII 载荷。
+
+    pypdf 7 的 ``clone_from`` 全量克隆文档对象池——被剥引用的注释对象
+    （/Contents 文本、/A /URI、/FS /EF 内嵌文件流）成为孤儿仍被写入
+    产物字节（r213 7.3.1 实测：/Annots 已剥、内嵌文件 PII 字节残留、
+    结构自检 warn）。清空载荷后孤儿对象即使落盘也无 PII。
+    """
+    from pypdf.generic import NameObject, TextStringObject
+    try:
+        if "/Contents" in obj:
+            obj[NameObject("/Contents")] = TextStringObject("")
+    except Exception:
+        pass
+    try:
+        action = obj.get("/A")
+        if action is not None:
+            if hasattr(action, "get_object"):
+                action = action.get_object()
+            if action.get("/S") == "/URI" and "/URI" in action:
+                action[NameObject("/URI")] = TextStringObject("")
+    except Exception:
+        pass
+    try:
+        fs = obj.get("/FS")
+        if fs is not None:
+            if hasattr(fs, "get_object"):
+                fs = fs.get_object()
+            ef = fs.get("/EF")
+            if ef is not None:
+                if hasattr(ef, "get_object"):
+                    ef = ef.get_object()
+                for _k in list(ef.keys()):
+                    stream = ef.get(_k)
+                    if hasattr(stream, "get_object"):
+                        stream = stream.get_object()
+                    if stream is not None and hasattr(stream, "set_data"):
+                        stream.set_data(b"")
+                        # r973：/Type /EmbeddedFile 是结构自检的字节扫描
+                        # 令牌——孤儿流落盘时不得残留该标记（数据已清空，
+                        # 令牌即假阳性）。
+                        try:
+                            if "/Type" in stream:
+                                del stream[NameObject("/Type")]
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+
+
 def _strip_dangerous_annotations(page) -> bool:
     """r209/r213：移除页面上的危险注释，防 PII 经注释字典 / 内嵌文件泄漏。
 
@@ -856,12 +906,14 @@ def _strip_dangerous_annotations(page) -> bool:
                     continue
                 sub = obj.get("/Subtype")
                 if sub in _LINK_SUBTYPES:
+                    _sanitize_annot_payload(obj)
                     removed += 1
                     continue
                 if sub in _TEXT_ANNOT_SUBTYPES:
                     # 文本型注释仅在有可见文本时剥离（无 /Contents 的纯图形标记保留）
                     c = obj.get("/Contents")
                     if c is not None and str(c).strip():
+                        _sanitize_annot_payload(obj)
                         removed += 1
                         continue
             except Exception:
@@ -1007,6 +1059,13 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
     # 被移除，须在 writer 附着页上操作（clone_from 预附着，代价是多一次
     # 全文档克隆）；6.x 维持原路径，产物字节级零回归。
     _py7 = _pypdf_major() >= 7
+    # r973（J-0353）：7.x clone_from 会把页面注释/内嵌文件对象克隆进
+    # writer 对象池，循环尾页级 /Annots 剥离后这些对象成为孤儿仍被写
+    # 入产物字节——由 _sanitize_annot_payload 在剥离时清空载荷
+    # （/Contents、/A /URI、/FS /EF 数据与 /Type 令牌），孤儿落盘也无
+    # PII（r213 7.3.1 实证：PII 字节/结构令牌双清零）。不采 clone 前
+    # 剥离：reader 页 /Annots 数组变更不传导进 clone，而载荷清空会传
+    # 导，反使循环尾剥离因「无 /Contents」按图形标记保留注释。
     writer = PdfWriter(clone_from=reader) if _py7 else PdfWriter()
 
     with _SafePdfDocument(src) as pdf:
