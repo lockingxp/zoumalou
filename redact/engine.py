@@ -1146,6 +1146,24 @@ class RedactionEngine:
             from .address_postprocess import postprocess_address
             out = arbitrate_score(folded.folded, out)
             out = postprocess_address(folded.folded, out)
+        # r956 审计 P1：ORG/ADDRESS 键卫生统一复核——规则路 ORG emit
+        # （RE_ORG lazy 左滑「符合法律规定和公司」类）此前部分不过
+        # hygiene，tagger 长串虽在 NER 分支过闸但规则路可绕过。ADDRESS
+        # 只用叙述词判据（「人员核查烟台市」类），不用 hf 判据——地址含
+        # 「阳光/花园/幸福」类高频词是正常成分（r452 地址系列回归实测）。
+        if out:
+            from .rules_postprocess import (_org_key_hygiene_bad,
+                                            _ORG_PROSE_MARK_RE)
+            kept = []
+            for c in out:
+                if c.type == "ORG" and _org_key_hygiene_bad(
+                        folded.folded[c.start:c.end]):
+                    continue
+                if c.type == "ADDRESS" and _ORG_PROSE_MARK_RE.search(
+                        folded.folded[c.start:c.end]):
+                    continue
+                kept.append(c)
+            out = kept
         return out
 
     def _suppress_judicial_names(self, folded: "FoldedText",

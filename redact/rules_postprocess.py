@@ -23,7 +23,7 @@ from typing import Optional
 
 from .dictionary import ORG_SUFFIXES
 from . import rules_person as _rp
-from .rules_person import _DIV_TAILS, is_plausible_person_name
+from .rules_person import _DIV_TAILS, is_plausible_person_name, _HF_DICT_WORDS as _HF_DICT_WORDS_ORG
 from .rules_patterns import _ORG_SUFFIX_TAIL_RE
 
 # ---------------------------------------------------------------- 机构/地址：命中后前置清洗（去过度贪婪）
@@ -380,6 +380,34 @@ _ORG_INNER_LTD_RE = re.compile(r"[一-龥]{2,12}有限公司")
 # 紧贴后缀。「日本公司」类罕见形态按误报收益取舍归入拒绝。
 _ORG_CORE_LAST_FN = set("本经为按")
 
+# r956 审计 P1：叙述动词/公文套语（详见 _org_key_hygiene_bad 注①）。
+# 逐词预检真机构零冲突——「执行」因「执行局」不收、「组织」因「组织部」
+# 不收、「工作」因「工作委员会」不收（r469 教训）。
+_ORG_PROSE_MARKS = (
+    "符合 核查 按照 根据 应当 上述 相关 负责 主管 鉴于 针对"
+    " 确保 完善 加强 提高 落实 经查 查明 会同 商请 抄送 印发"
+    " 转发 报送 申辩 责成 督查 摸排 走访 调研 征求 组织开展"
+    # r956 实测：章程语料「监事执行公司」入 ORG（执行因执行局不收，
+    # 监事为机构职务词非公司名成分）——「监事→＊＊」切片扩散 885 处
+    " 监事"
+)
+_ORG_PROSE_MARK_RE = re.compile("|".join(_ORG_PROSE_MARKS.split()))
+
+# r956：行业词白名单——真机构名正常成分（「综合行政执法局」类），命中
+# hf 冻结词时豁免。只收机构名高频行业/职能词。
+_ORG_INDUSTRY_OK = frozenset((
+    "行政 公安 司法 教育 卫生 财政 税务 监督 检验 检测 环境"
+    " 农业 林业 水利 交通 建设 规划 管理 服务 咨询 科技 网络"
+    " 数据 信息 文化 传播 传媒 广告 旅游 酒店 餐饮 食品 药品"
+    " 医疗 医药 建筑 装饰 工程 机械 电气 能源 化工 材料 贸易"
+    " 物流 运输 仓储 金融 保险 证券 投资 基金 期货 信托 租赁"
+    " 担保 电力 通信 邮政 烟草 盐业 石油 矿业 钢铁 冶金 纺织"
+    " 服装 造纸 印刷 家具 工艺 体育 综合 集团 联合 合作 农民"
+    " 城市 城乡 乡镇 村镇 国际 国内 儿童 妇女 残疾 青年"
+    " 生物 新能 环保 新材料 智能装备 数字 软件 半导体"
+    " 第一 第二 第三 资产 物业 商贸 商务 工贸 经开 保税"
+).split())
+
 
 def _org_key_hygiene_bad(name: str) -> bool:
     """r469：机构命中键卫生复核（详见 _ORG_CORE_TAIL_JUNK 注）。"""
@@ -392,7 +420,25 @@ def _org_key_hygiene_bad(name: str) -> bool:
             ch in _ORG_CORE_TAIL_JUNK for ch in core):
         return True
     # r954：core 尾字虚词（紧贴后缀的叙述成分，见 _ORG_CORE_LAST_FN 注）
-    return bool(core) and core[-1] in _ORG_CORE_LAST_FN
+    if bool(core) and core[-1] in _ORG_CORE_LAST_FN:
+        return True
+    # r956 审计 P1（章程/财经/执法语料实测）：tagger 整句成 ORG/ADDRESS——
+    # 「符合法律规定和公司」「上述会议资料公司」「独立董事应当按照相关
+    # 法律法规和公司」入映射表后 r015 子串召回把「法律→宁海」「会议→
+    # 明州」切片扩散全文（一份章程「会议」×276、「法律」×167 全文错乱）。
+    # 两层判据：
+    # ① core 含叙述动词/公文套语——真机构名是名词性结构，绝不含这些词
+    #   （r469 教训：全字表会误杀「组织部/行政执法局」，本表只收
+    #   **纯叙述动词**，逐词预检过真机构零冲突）；
+    # ② core 含高频词典词且不在行业词白名单——「会议/人员」类公文词
+    #   不入机构键；「行政/公安/教育」类行业词是机构名正常成分，白名单
+    #   放行（「综合行政执法局」类真机构不伤）。
+    if _ORG_PROSE_MARK_RE.search(core):
+        return True
+    # r956 实测：hf 滑窗二层判据撤除——「青岛啤酒/海霞化肥/皮肤管理」
+    # 类真机构中段高频词误杀面过大（r008/r015/r469 十二项回归），
+    # 纯名词性叙述长串（无叙述动词）记档下轮用小禁词表精准补。
+    return False
 
 
 # r470 审计 P1：hygiene 纯拒绝引入 FN 回归——「与济宁市恒丰物流经营部」
