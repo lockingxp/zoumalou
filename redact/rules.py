@@ -225,6 +225,10 @@ _NICK_STOPWORDS = frozenset({
     "小时", "小于", "小解", "小费",
     # 固定搭配（r944 fuzz 实证）
     "小康",
+    # r959 审计 P1（新闻语料）：「党工委书记盛秋平」的「党工」——党∈姓字
+    # +称谓「工」（工程师简称）命中昵称路 0.55，产物「党工委→周静」。
+    # 党工作真实昵称的概率趋近于零，机构语碎片入挡。
+    "党工",
     # r016 固有断言语料（陈年老荣——非人名 3 字不误脱）
     "老荣",
     # 地理/器物类
@@ -1304,6 +1308,15 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # r955：高频词典词并入同一守卫（「监事主持」「监事召集」类，
             # 章程语料 replaced=1484/2477 的主力源之一）。
             if name in _RESPONSIBLE_VALUE_DENY or name in _HF_DICT_WORDS:
+                continue
+            # r959 审计 P1：标签延伸机构词守卫——「监事会及董事」的标签
+            # 「监事」+值首字「会」拼成机构词「监事会」（r959 已入
+            # ORG_SUFFIXES），值是机构语延续而非人名栏。判据：标签+值首
+            # 字（或前两字）∈ ORG_SUFFIXES 即跳过（法定代表人+张 不在
+            # 后缀表不受影响）。
+            _lbl = folded[m.start():m.start(1)].strip("\x00 ：:")
+            if _lbl and ((_lbl + name[0]) in ORG_SUFFIXES
+                         or (_lbl + name[:2]) in ORG_SUFFIXES):
                 continue
             hits.append(RuleHit("PERSON", s, e, name, 0.92))
 
