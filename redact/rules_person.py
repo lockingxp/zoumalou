@@ -97,6 +97,10 @@ _JUDICIAL_STOPWORDS_RE = _alt_pattern(JUDICIAL_STOPWORDS)
 
 # 指示代词+辖区泛称（我/本/该/其 + 至多2字 + 辖区）：谓语宾语而非具体地址。
 _ADDR_PRONOUN_RE = re.compile(r"[我本该其][一-龥]{0,2}辖区")
+# r954 审计 P1：地址命中含叙述/连接虚词即拒绝（详见 rules.py 地址 emit 处
+# 注释）——「各资产组或者资产组组」类会计术语被「组」锚卷成地址。真实
+# 地址不含这些字；「和」因和平路/和平里类真地址不收。
+_ADDR_PROSE_JUNK_RE = re.compile(r"[或者在为与及于是把被将其之]")
 _PERSON_DENY_RE = _alt_pattern(PERSON_DENY)
 _PERSON_BLOCK_WORDS_RE = _alt_pattern(PERSON_BLOCK_WORDS)
 
@@ -595,6 +599,13 @@ def _is_plausible_person_name_uncached(text: str) -> bool:
     if n >= 2 and (core[:2] in _common_words_active()
                    or core in _common_words_active()):
         return False
+    # r954 审计 P2（能源行业审计报告实测）：财经动词作名——「交易发生日」
+    # →PERSON「易发生」（易∈姓、发生∈名尾白名单）、「估计发生」→「计发生」、
+    # 「于发生时」→「于发生」，0.58 入映射表后同文传播把「权责发生制」
+    # 打成「权责周平制」。判据：名部（去姓后的 1~2 字 / 整 2 字候选）命中
+    # 财经动词表即拒——这些词作真实名部的概率趋近于零，方向安全。
+    if n <= 3 and core[n - 2:] in _PERSON_GIVEN_FINVERB_DENY:
+        return False
     # r362：业务词前缀否决——「黄色玉」⊂「黄色玉米」、「成实」⊂「实质性」，
     # 右边界切在业务词内，不是人名（仅开关开启时生效）。
     if _is_business_prefix(core):
@@ -727,6 +738,16 @@ _VERB_FUNC_TAILS = set("买于向给被将跟和与及或并把让叫认为会�
 # 市∅文书表）后，同句真区划「麒麟区」反而漏检。真名不以区划字收尾。
 _DIV_TAILS = set("省市区县镇乡村州盟旗")
 
+# r954 审计 P2：财经动词名部否决（详见 _is_plausible_person_name_uncached
+# 内注释）。只收与真实名部无冲突的动词——「发生」类在公文中几乎只作
+# 谓语（交易发生/估计发生/于发生时），作名部（王发生/李计提）的真人名
+# 在现代语料中不存在，误拒方向安全（宁可漏脱不产错型假名）。
+_PERSON_GIVEN_FINVERB_DENY = frozenset({
+    "发生", "产生", "结转", "计提", "摊销", "折现", "变动",
+    "计入", "转回", "减值", "处置", "清偿", "折算", "计量",
+    "核算", "结算", "冲销", "核销", "拨付", "缴付",
+})
+
 
 # 缓存包装：工程实践里「同一原始值的判定结果是确定的」，因此对纯函数
 # is_plausible_person_name 做 LRU 缓存。执法文书里同一姓名/机构名会反复
@@ -772,12 +793,11 @@ _D0 = "0〇"                        # 座机首位
 # 「预编译正则」的通行做法；原 _clean / 校验函数每次调用都 re.compile，是被
 # cProfile 抓出的高频开销点）。
 _RE_CLEAN = re.compile(r"[\x00\s\-‐-―]")          # 去折叠哨兵/分隔符/连字符
-_RE_NON_ID = re.compile(r"[^0-9Xx]")              # 身份证提取数字与校验位字符
-_RE_NON_USCC = re.compile(r"[^0-9A-Z]")           # USCC 提取合法字符
-_RE_ID_SHAPE = re.compile(
-    r"^[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dX]$"
+# r942：四个形态正则随校验函数族迁至 validators.py，此处 import 转发
+# （__all__ 仍导出，测试直接引用的路径不变）。
+from .validators import (  # noqa: F401
+    _RE_NON_ID, _RE_NON_USCC, _RE_ID_SHAPE, _RE_NON_DIGIT,
 )
-_RE_NON_DIGIT = re.compile(r"\D")
 
 # 姓氏快速判定集合（人名必以姓氏起头，用于 _scan_persons 的起跳预筛）
 _SURNAME_FROZEN = frozenset(SURNAMES)
@@ -853,6 +873,7 @@ __all__ = [
     "PERSON_DENY",
     "_JUDICIAL_STOPWORDS_RE",
     "_ADDR_PRONOUN_RE",
+    "_ADDR_PROSE_JUNK_RE",
     "_PERSON_DENY_RE",
     "_PERSON_BLOCK_WORDS_RE",
     "COMMON_WORDS",

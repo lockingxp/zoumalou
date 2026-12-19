@@ -1051,6 +1051,17 @@ class RedactionEngine:
                     if etype in ("ORG", "ADDRESS") \
                             and _ENTITY_PREFIX_NOISE_RE.search(text):
                         continue
+                    # r954 审计 P1（能源行业审计报告实测）：tagger 后缀锚
+                    # 无左界——「负债由本公司」「固定资产仅在与其有关的
+                    # 经济利益很可能流入本公司」整句成 ORG（0.82），入映
+                    # 射表后 r015 子串召回把「负债→京州」切片扩散全文，
+                    # 「资产负债表→资产京州表」「金融负债→金融京州」类
+                    # 全文错乱。规则层 _emit_org 有 hygiene 复核，NER 路
+                    # 原本没有——同口径补上：脏键整段拒绝（真机构由规则
+                    # 层 lazy 匹配独立产出，不漏）。
+                    if etype in ("ORG", "ADDRESS") \
+                            and rules._org_key_hygiene_bad(text):
+                        continue
                     if not self._allowed(etype, text):
                         continue
                     out.append(Candidate(etype, s, e, sc, "ner"))

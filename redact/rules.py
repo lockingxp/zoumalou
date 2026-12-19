@@ -277,6 +277,14 @@ RE_RESPONSIBLE_CTX = re.compile(
     r"([一-龥]{2,4})(?![一-龥])"
 )
 
+# r954 审计 P2：负责人/经营者类标签后可接证件与材料词（行文语态
+# 「经营者身份证照片」），不是人名栏。只收与真实人名无冲突的词。
+_RESPONSIBLE_VALUE_DENY = frozenset({
+    "身份证", "护照", "驾驶证", "行驶证", "许可证", "执照",
+    "号码", "照片", "证件", "信息", "电话", "住址", "地址",
+    "签字", "签章", "盖章", "意见", "姓名", "名称",
+})
+
 # ---------------------------------------------------------------- 规则结果
 
 
@@ -994,6 +1002,14 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # 误脱）。「一/这/那/每/两/半/某+栋(楼)」是无限指楼栋。
             if re.search(r"[这那每一两半某]栋楼?$", name):
                 continue
+            # r954 审计 P1（能源行业审计报告实测）：地址锚「组」后缀把
+            # 会计术语卷成地址——「各资产组或者资产组组」「允价值占相关
+            # 资产组或者资产组组」整段进映射表（假名后术语全毁 + r015
+            # 切片扩散）。判据：命中含叙述虚词/连接词即在——真实地址
+            # （省市区县镇村组+道路门牌）不含这些字；「和平路」类含「和」
+            # 的真地址不收「和」，方向安全。
+            if _ADDR_PROSE_JUNK_RE.search(name):
+                continue
             # r006：法规固定搭配（县级以上人民政府等）不作为地址命中
             if legal_protected and _overlaps_any(s, e, legal_protected):
                 continue
@@ -1234,6 +1250,13 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # (0.92)，再经 known 路跨文传播污染标题「案件处理意见书」。
             # 与角色锚定路同款业务词守卫：真实短名不在词表，不受影响。
             if name in _common_words_active() or name[:2] in _common_words_active():
+                continue
+            # r954 审计 P2（案卷实测）：行文语态「经营者身份证，姓名：…」
+            # 「经营者身份证照片打印件」——标签「经营者」后跟的是证件词
+            # 而非人名（0.92 高分入映射表后，known 路把全卷「身份证号码/
+            # 身份证照片」都换成同一假名，r954 实测 6 处）。标签后接证件
+            # /材料词 = 叙述语态，不是人名栏。
+            if name in _RESPONSIBLE_VALUE_DENY:
                 continue
             hits.append(RuleHit("PERSON", s, e, name, 0.92))
 
