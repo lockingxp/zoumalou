@@ -13,7 +13,7 @@ from .dictionary import (ADDR_SUFFIX_RE, ADDR_VILLAGE_ORIENT_RE,
                          CASE_PROC_CHARS, OFFICER_ID_KEYWORDS, ORG_SUFFIXES,
                          _PROVINCE_CODES, _valid_birth_date)
 from .rules_person import (GS, GX, PLACEHOLDER, _D0, _D1, _D2, _DCN,
-                           _alt_pattern)
+                           _alt_pattern, is_plausible_person_name)
 from .textnorm import cn_digits_to_arabic, strip_separators
 
 
@@ -727,6 +727,28 @@ def _match_open_paren(folded: str, close_idx: int) -> int:
     return -1
 
 
+_RE_CASE_PAREN_PREFIX = re.compile(r"[（(]([^（）()、]{0,8})[）)]")
+_RE_CASE_YEAR_START = re.compile(r"[（(\[〔]\s*20\d{2}")
+
+
+def _trim_case_person_prefix(m) -> int | None:
+    """r962 审计 P0：CASE_NO 前缀括号含人名时返回年份起点裁剪位。
+
+    「中国证监会行政处罚决定书（古志鹏）〔2023〕39号」的可选前缀括号
+    吃进「（古志鹏）」→ 整段成 CASE_NO 0.8 → 内部人名不再被扫（R961
+    「（李勇、陈灿辉）」同型、顿号排除后单名仍命中）。前缀内是人名
+    （姓+名尾判据）即非案件类型词，裁到年份起点让人名由 PERSON 路收治；
+    （肥料）类案件类型词不是人名不受影响。
+    """
+    g0 = m.group(0)
+    pm = _RE_CASE_PAREN_PREFIX.match(g0)
+    if pm and is_plausible_person_name(pm.group(1)):
+        ym = _RE_CASE_YEAR_START.search(g0)
+        if ym:
+            return m.start(1) + ym.start()
+    return None
+
+
 def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
     """从 s 向左延展案号的机关/类型前缀，返回新的起点下标。
 
@@ -769,6 +791,11 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
             if len(inner) > 12 or PLACEHOLDER in inner:
                 break
             if any(c in inner for c in "。！？；，、："):
+                break
+            # r962 审计 P0：括号内是人名（「（古志鹏）〔2023〕39号」）不跨
+            # ——人名列表是标题成分不是机关代字，跨过后 CASE_NO 整段吞人名
+            # （（肥料）类案件类型词不是人名不受影响）。
+            if is_plausible_person_name(inner.strip("（）()")):
                 break
             run += ls - op
             ls = op
@@ -1268,6 +1295,7 @@ __all__ = [
     "_PAREN_OPEN",
     "_match_open_paren",
     "_extend_case_prefix",
+    "_trim_case_person_prefix",
     "RE_DATE",
     "RE_DATE_EN",
     "RE_DATE_RANGE",
