@@ -733,6 +733,11 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             if not (m.group(1) and m.group(1).strip()):
                 continue
             s, e = m.span(1)
+            # r962 审计 P0：前缀括号含人名（（古志鹏）〔2023〕39号）裁到
+            # 年份起点，人名由 PERSON 路收治（见 _trim_case_person_prefix）
+            _s2 = _trim_case_person_prefix(m)
+            if _s2 is not None:
+                s = _s2
             # 向左延展机构简称前缀（烟农肥料交 / 烟蓬农（肥料）罚告）：
             # 逐字守卫挡掉句首动词（避免「当事人收到…」整段吞入），
             # 且能成对跨过括号，使「（肥料）」这类夹在类型里的括号留在脱敏区内。
@@ -763,6 +768,10 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
                 if any(h.start < _e and h.end > _s for h in hits):
                     continue  # 与既有候选重叠，不重复登记
                 # r626：与主路径同口径收纳机关名前缀（跨行形态也一样）
+                # r962 审计 P0：跨行形态同口径裁人名前缀
+                _s2 = _trim_case_person_prefix(_m)
+                if _s2 is not None:
+                    _s = _s2
                 _ls = _extend_case_prefix(folded, _s)
                 hits.append(RuleHit("CASE_NO", _ls, _e, folded[_ls:_e], 0.80))
 
