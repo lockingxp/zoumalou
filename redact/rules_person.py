@@ -539,6 +539,10 @@ GIVEN_TAIL = set(GIVEN_CHARS_1) | set(PERSON_TAIL_OK) | set(
     # 「陈九存」3 字名被 2 字回退截半（产物「曹晨存」）。预检姓+峻/栋/存
     # 与 jieba 常用词零碰撞（「X峻/X栋/X存」结尾均非常用词）。
     "峻栋存"
+    # r959 审计 P0（执行裁定公告「被执行人向仕政」）：向∈姓而仕/政均
+    # 不在名尾白名单，3 字真名整名残留。预检姓+仕/政与 jieba 常用词
+    # 零碰撞（「仕/政」单字作名尾、非常用词尾）。
+    "仕政"
 )
 
 # GIVEN_WORDS_2 的集合镜像（engine.py 仍需按索引取原 list 生成假名，故保留原序；
@@ -658,9 +662,21 @@ def _is_plausible_person_name_uncached(text: str) -> bool:
             # 残留（时为真实姓氏，时苗/时大彬；「时间/时刻/时分」等高频
             # 词均为 2 字形态被长度挡、3 字「时刻表/时分秒」的尾字不在
             # 名尾白名单自然拦截），按「万」同判据放开姓位。
+            # r959 审计 P0（执行裁定公告「被执行人向仕政」合同纠纷整卷
+            # 人名残留）：姓位「向」定向豁免——原 FP 面「向通行/向阳花/
+            # 向东」由 hf/常用词双守卫承接（通行/向东∈hf、阳花∈common
+            # 实测拦截），名部与头 2 字均非常用词的真名（向仕政：仕政
+            # ∈GIVEN_TAIL、仕政/向仕均∉词表）放行。
             if not (core[0] in ("万", "时") and len(core) == 3
                     and PERSON_FORBIDDEN_CHARS.isdisjoint(core[1:])
-                    and core[1] in GIVEN_TAIL and core[2] in GIVEN_TAIL):
+                    and core[1] in GIVEN_TAIL and core[2] in GIVEN_TAIL) and not (
+                    core[0] == "向" and len(core) == 3
+                    and PERSON_FORBIDDEN_CHARS.isdisjoint(core[1:])
+                    and core[1] in GIVEN_TAIL and core[2] in GIVEN_TAIL
+                    and core[1:] not in _common_words_active()
+                    and core[:2] not in _common_words_active()
+                    and core[1:] not in _HF_DICT_WORDS
+                    and core[:2] not in _HF_DICT_WORDS):
                 # r435（r009 审计 P1）：名中位禁用字豁免（仅「向」）——
                 # 「黄向杰」（税务公示法定代表人栏实测）向在名中位，
                 # 整字禁用漏掉真人名。姓位「向」维持整字禁用
