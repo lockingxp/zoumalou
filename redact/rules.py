@@ -1298,7 +1298,18 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # 守卫——「农业行政处罚机关负责人意见」把「意见」当人名
             # (0.92)，再经 known 路跨文传播污染标题「案件处理意见书」。
             # 与角色锚定路同款业务词守卫：真实短名不在词表，不受影响。
-            if name in _common_words_active() or name[:2] in _common_words_active():
+            if name in _common_words_active():
+                continue
+            # r960 审计 P0（食品企业名录「法定代表人：王国栋」整行残留，
+            # 同批惠增玉/解培金均正常）：头 2 字成词（王国∈common）整名
+            # 拒致真名漏检。标签上下文是强人名信号（r821 轻口径同源），
+            # 名部干净（国栋∉common/hf、双字均名尾字）时放行；原 FP 面
+            # 「安建设/宗整理」类名部成词仍拒（本路无 fuzz 裸词语境）。
+            if name[:2] in _common_words_active() and not (
+                    len(name) == 3 and name[1] in GIVEN_TAIL
+                    and name[2] in GIVEN_TAIL
+                    and name[1:] not in _common_words_active()
+                    and name[1:] not in _HF_DICT_WORDS):
                 continue
             # r954 审计 P2（案卷实测）：行文语态「经营者身份证，姓名：…」
             # 「经营者身份证照片打印件」——标签「经营者」后跟的是证件词
