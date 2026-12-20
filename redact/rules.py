@@ -1030,7 +1030,8 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
     # 名由主循环接管）。J955 教训在案：验收线 evalAB 误伤 ≤+3、
     # 噪声 ≥96%，不过即收紧或撤。
     for m in RE_ORG_INDUSTRY.finditer(folded):
-        if m.group(1) in ORG_INDUSTRY_PREFIX_BLOCK \
+        if "ORG" not in enabled \
+                or m.group(1) in ORG_INDUSTRY_PREFIX_BLOCK \
                 or m.group(1)[0] not in ORG_INDUSTRY_BRAND_CHARS:
             continue
         _s, _e = m.start(), m.end()
