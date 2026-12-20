@@ -11,6 +11,8 @@ from typing import Optional
 
 from .dictionary import (ADDR_SUFFIX_RE, ADDR_VILLAGE_ORIENT_RE,
                          CASE_PROC_CHARS, OFFICER_ID_KEYWORDS, ORG_SUFFIXES,
+                         ORG_INDUSTRY_WORDS, ORG_INDUSTRY_PREFIX_BLOCK,
+                         ORG_INDUSTRY_BRAND_CHARS,
                          _PROVINCE_CODES, _valid_birth_date)
 from .rules_person import (GS, GX, PLACEHOLDER, _D0, _D1, _D2, _DCN,
                            _alt_pattern, is_plausible_person_name)
@@ -948,6 +950,17 @@ _SECURITY_SEGMENTS = frozenset({"60", "00", "30", "68", "43", "83", "87", "11", 
 _ORG_SUFFIX_RE = "|".join(re.escape(s) for s in sorted(ORG_SUFFIXES, key=len, reverse=True))
 RE_ORG = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:" + _ORG_SUFFIX_RE + r")")
 RE_ORG_CENTER = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:[一-龥]{2}中心)")
+# J986（J-0342）：行业词锚——「字号(2)+行业词(2)」4 字无后缀短机构
+# 名。不做 CJK 边界守卫（行内形态「收购联众精密/为宏拓机械/律泰科技
+# 法务部」须可命中）；词中碎片（「计算机网络」的「算机网络」）由
+# rules.py 层字号首字品牌字白名单拒绝（算非品牌字）。右侧教育机构守
+# 卫：后跟（隔 ≤4 字）大学/学院/学校拒——「华中科技大学」类高校名
+# 碎片不作机构命中（高校为公开机构，整名由公开白名单/后缀路接管）。
+_ORG_INDUSTRY_RE = "|".join(
+    re.escape(w) for w in sorted(ORG_INDUSTRY_WORDS, key=len, reverse=True))
+RE_ORG_INDUSTRY = re.compile(
+    r"([一-龥]{2})(?:" + _ORG_INDUSTRY_RE + r")"
+    r"(?![一-龥]{0,4}(?:大学|学院|学校))")
 # J848（J-0289）：股份类机构全称——「中国银行股份有限公司福州市分行」。
 # RE_ORG lazy 左端在「银行」锚最短完成切出「中国银行」，中段「股份有限
 # 公司」整串==后缀被 r008 丢弃，尾段「福州市分行」独立成键——全称被切
@@ -1309,6 +1322,7 @@ __all__ = [
     "RE_ORG",
     "RE_ORG_CENTER",
     "RE_ORG_LTD_FULL",
+    "RE_ORG_INDUSTRY",
     "RE_ORG_EN",
     "RE_ORG_ABBR",
     "RE_ORG_KV",

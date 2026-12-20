@@ -64,6 +64,8 @@ from .validators import (  # noqa: F401  # 显式补下划线符号（* 不导�
 # 是错的：rules_patterns 反向 import 门面时 re-export 尚未完成。
 # 两符号已下沉 dictionary，此处 re-export 恢复真单向。
 from .rules_patterns import *  # noqa: F401,F403,E402
+from .dictionary import (ORG_INDUSTRY_PREFIX_BLOCK,  # noqa: E402（J986 行业词锚）
+                         ORG_INDUSTRY_BRAND_CHARS)
 
 # ---------------------------------------------------------------- J962：部委名后缀守卫
 # J962（J-0346，噪声 rj961 实证）：完整部委名不作 lazy 左伸锚。
@@ -811,6 +813,109 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
         for m in RE_HOST.finditer(folded):
             add("HOST", m, 0.70)
 
+
+    def _emit_org(m):
+        res = _apply_post(m.group(0), m, _post_org, 4)
+        if res is None:
+            return
+        s, e, name = res
+        # J962（J-0346）：完整部委名左伸弃用（见 _ORG_MINISTRY_NAMES 注）——
+        # 「水文仪器设备采购单位水利部」类伪命中在此拦截，真名由
+        # CENTER 路正常接管（不再被重叠抑制）。
+        for _mn in _ORG_MINISTRY_NAMES:
+            if name.endswith(_mn) and len(name) > len(_mn):
+                return
+        # r696（大功能·CASE_NO 全形态残留根治）：案号尾字「号」不卷入机构名——
+        # 「（南环马罚告字〔2025〕2号江城半岛合作社」形态中 ORG 正则左端吞案号
+        # 尾字「号」成「号江城半岛合作社」，与案号 span 重叠仲裁致案号整体漏脱
+        # （rj696-rj717 CASE_NO 全形态残留主因）。命中以「号」起且前文是案号尾
+        # （年份括号+代字+序号+号）→ 收窄起点跳过「号」，案号 span 得以存活。
+        if name.startswith("号") and s > 0 and folded[s - 1].isdigit():
+            _tail = folded[max(0, s - 25):s]
+            if re.search(
+                    r"(?:[（(\[〔]\s*20\d{2}\s*[）)\]〕]|第\s*20\d{2}\s*年)"
+                    r"[\u4e00-\u9fa5A-Za-z0-9\x00\-‐-―_]{0,20}?_?\d{1,6}$",
+                    _tail):
+                s += 1
+                name = name[1:]
+        # r435（r009 审计 P2）：门牌/楼层噪声——lazy 左端匹配会把噪声段
+        # 连同公司后缀整段卷进；切到最后噪声片之后 salvage，失败才拒绝。
+        # 注意局部变量不可叫 _clean（与模块级 _clean() 清洗函数撞名，
+        # 会让整个 match_rules 里对它的既有调用变 UnboundLocal）。
+        if _ORG_ROOM_NOISE_RE.search(name):
+            _clean_org = _org_strip_room_noise(name)
+            if _clean_org is None:
+                return
+            s = _org_trim_tail_start(folded, s, e, len(_clean_org))
+            name = _clean_org
+        # r020 审计 P1：边界吞字——lazy 左端把「执行人/申请执行人/
+        # 民事判决确定的」等角色词前缀卷进机构名（「执行人刘震与被
+        # 执行人合肥众投…」），错误键进映射表后 r015 子串召回把
+        # 「执行人」单独替换成假名切片（「被青港海」类破坏）。
+        # r468 审计 P1：不能整段拒绝——finditer 非重叠扫描会连内部
+        # 干净机构名一起跳过（恒丰银行/悠果园公司明文泄漏实测），
+        # 改为 salvage 收窄到干净尾段，收窄失败才拒绝。
+        if _ENTITY_PREFIX_NOISE_RE.search(name):
+            _clean_org = _org_strip_prefix_noise(name)
+            if _clean_org is None:
+                return
+            s = _org_trim_tail_start(folded, s, e, len(_clean_org))
+            name = _clean_org
+        # r469 审计 P2：键卫生复核（详见 _ORG_CORE_TAIL_JUNK 注）——
+        # r021 中心类后缀扩容后 prose 脏键（「车辆归他的管理中心」类）
+        # 整段命中进映射表，剥后缀残余 core 含虚词/叙述动词即拒绝。
+        # r470 审计 P1：不能整段拒绝——「与济宁市恒丰物流经营部」类
+        # 含连接词/角色词前缀的命中拒绝即明文泄漏（v1.0.230 脏键但
+        # 至少脱敏）；与 r468 prefix-noise salvage 同构，切到噪声词
+        # 终点后的干净尾段，收窄失败才拒绝。
+        if _org_key_hygiene_bad(name):
+            _clean_org = _org_strip_hygiene_noise(name)
+            if _clean_org is None:
+                return
+            s = _org_trim_tail_start(folded, s, e, len(_clean_org))
+            name = _clean_org
+        # r016：括号不成对的 ORG 命中拒绝——ORG 正则字符类含「（）()」，
+        # 「笔录(于瑞莲」类左括号会被卷进机构名（右括号是边界），建立
+        # 「笔录(友谊百货」类污染键后其 2-gram 继续扩散（实测
+        # 「调查笔录」被召回成「调查汉江」）。文件名括注（人物注记/
+        # 序号）是结构分隔符不是机构名成分；正常含括号机构名
+        # 「XX公司（分公司）」成对保留。
+        # J851 记档：噪声 851 case1「合同包1(2026年度XX部分）」形态
+        # 残留——lazy 28 字长候选吞掉短键区域，r016 拒绝后短键一并
+        # 漏召；但剥后键含嵌套括注不成对，salvage 三验未改变行为
+        # （_post_org 对「2(2026年」起候选已有剥离能力），维持原语义
+        # 待 J852 instrument 深挖（monkeypatch spy 逐守卫定位）。
+        if name.count("(") != name.count(")") or name.count("（") != name.count("）"):
+            return
+        if name in JUDICIAL_STOPWORDS:
+            return
+        # r947（J-0332 借鉴项 8，Veil PUBLIC_ORGS）：公开机构白名单——
+        # 法院/仲裁委/国有大行等公共机构名非个人信息不脱敏。
+        if is_public_org(name):
+            return
+        # r947：业务单据词混入（「缺少费用明细清单和银行」类跨词
+        # 命中，机构名不含清单/明细/流水等单据词素）。
+        if _ORG_DOCWORD_RE.search(name):
+            return
+        # r006：法规固定搭配（县级以上人民政府等）不作为机构命中
+        if legal_protected and _overlaps_any(s, e, legal_protected):
+            return
+        # r006：法院/政府类机构 0.64 压地址 0.63——救济句式
+        # 「依法直接向昌黎县人民法院」会被地址通道左滑吞成
+        # 「法直接向昌黎县人民法院」，法院/政府机构让 ORG 胜出后
+        # 地址命中因重叠被弃，句式骨架「依法直接向」得以保留。
+        score = 0.64 if name.endswith(("人民法院", "人民政府")) else 0.62
+        hits.append(RuleHit("ORG", s, e, name, score))
+        # r007：机构命中被 _split_org_address 剥掉的地理前缀（「蓬莱市
+        # 大辛店镇康荀农资经销处」剥出「康荀农资经销处」后前缀落地）
+        # 不再两头发空——前缀含区划时补一条 ADDRESS 命中，走同一映射
+        # 键（独立出现的镇名同键同假值），消除「半换半留」。
+        if s > m.start() and "ADDRESS" in enabled:
+            atail = _addr_tail_of_prefix(folded[m.start():s])
+            if atail:
+                hits.append(RuleHit("ADDRESS", s - len(atail), s,
+                                    atail, 0.63))
+
     # --- 机构（实体必含机构后缀，无后缀词的块直接跳过 finditer）
     if has_org_suf and "ORG" in enabled:
         # r470：主循环原始匹配区间——中心循环的重叠判据（主循环 salvage
@@ -818,107 +923,6 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
         # 与中心短命中不重叠；但原始匹配含地标，中心命中必须让位）。
         _org_raw_spans = []
 
-        def _emit_org(m):
-            res = _apply_post(m.group(0), m, _post_org, 4)
-            if res is None:
-                return
-            s, e, name = res
-            # J962（J-0346）：完整部委名左伸弃用（见 _ORG_MINISTRY_NAMES 注）——
-            # 「水文仪器设备采购单位水利部」类伪命中在此拦截，真名由
-            # CENTER 路正常接管（不再被重叠抑制）。
-            for _mn in _ORG_MINISTRY_NAMES:
-                if name.endswith(_mn) and len(name) > len(_mn):
-                    return
-            # r696（大功能·CASE_NO 全形态残留根治）：案号尾字「号」不卷入机构名——
-            # 「（南环马罚告字〔2025〕2号江城半岛合作社」形态中 ORG 正则左端吞案号
-            # 尾字「号」成「号江城半岛合作社」，与案号 span 重叠仲裁致案号整体漏脱
-            # （rj696-rj717 CASE_NO 全形态残留主因）。命中以「号」起且前文是案号尾
-            # （年份括号+代字+序号+号）→ 收窄起点跳过「号」，案号 span 得以存活。
-            if name.startswith("号") and s > 0 and folded[s - 1].isdigit():
-                _tail = folded[max(0, s - 25):s]
-                if re.search(
-                        r"(?:[（(\[〔]\s*20\d{2}\s*[）)\]〕]|第\s*20\d{2}\s*年)"
-                        r"[\u4e00-\u9fa5A-Za-z0-9\x00\-‐-―_]{0,20}?_?\d{1,6}$",
-                        _tail):
-                    s += 1
-                    name = name[1:]
-            # r435（r009 审计 P2）：门牌/楼层噪声——lazy 左端匹配会把噪声段
-            # 连同公司后缀整段卷进；切到最后噪声片之后 salvage，失败才拒绝。
-            # 注意局部变量不可叫 _clean（与模块级 _clean() 清洗函数撞名，
-            # 会让整个 match_rules 里对它的既有调用变 UnboundLocal）。
-            if _ORG_ROOM_NOISE_RE.search(name):
-                _clean_org = _org_strip_room_noise(name)
-                if _clean_org is None:
-                    return
-                s = _org_trim_tail_start(folded, s, e, len(_clean_org))
-                name = _clean_org
-            # r020 审计 P1：边界吞字——lazy 左端把「执行人/申请执行人/
-            # 民事判决确定的」等角色词前缀卷进机构名（「执行人刘震与被
-            # 执行人合肥众投…」），错误键进映射表后 r015 子串召回把
-            # 「执行人」单独替换成假名切片（「被青港海」类破坏）。
-            # r468 审计 P1：不能整段拒绝——finditer 非重叠扫描会连内部
-            # 干净机构名一起跳过（恒丰银行/悠果园公司明文泄漏实测），
-            # 改为 salvage 收窄到干净尾段，收窄失败才拒绝。
-            if _ENTITY_PREFIX_NOISE_RE.search(name):
-                _clean_org = _org_strip_prefix_noise(name)
-                if _clean_org is None:
-                    return
-                s = _org_trim_tail_start(folded, s, e, len(_clean_org))
-                name = _clean_org
-            # r469 审计 P2：键卫生复核（详见 _ORG_CORE_TAIL_JUNK 注）——
-            # r021 中心类后缀扩容后 prose 脏键（「车辆归他的管理中心」类）
-            # 整段命中进映射表，剥后缀残余 core 含虚词/叙述动词即拒绝。
-            # r470 审计 P1：不能整段拒绝——「与济宁市恒丰物流经营部」类
-            # 含连接词/角色词前缀的命中拒绝即明文泄漏（v1.0.230 脏键但
-            # 至少脱敏）；与 r468 prefix-noise salvage 同构，切到噪声词
-            # 终点后的干净尾段，收窄失败才拒绝。
-            if _org_key_hygiene_bad(name):
-                _clean_org = _org_strip_hygiene_noise(name)
-                if _clean_org is None:
-                    return
-                s = _org_trim_tail_start(folded, s, e, len(_clean_org))
-                name = _clean_org
-            # r016：括号不成对的 ORG 命中拒绝——ORG 正则字符类含「（）()」，
-            # 「笔录(于瑞莲」类左括号会被卷进机构名（右括号是边界），建立
-            # 「笔录(友谊百货」类污染键后其 2-gram 继续扩散（实测
-            # 「调查笔录」被召回成「调查汉江」）。文件名括注（人物注记/
-            # 序号）是结构分隔符不是机构名成分；正常含括号机构名
-            # 「XX公司（分公司）」成对保留。
-            # J851 记档：噪声 851 case1「合同包1(2026年度XX部分）」形态
-            # 残留——lazy 28 字长候选吞掉短键区域，r016 拒绝后短键一并
-            # 漏召；但剥后键含嵌套括注不成对，salvage 三验未改变行为
-            # （_post_org 对「2(2026年」起候选已有剥离能力），维持原语义
-            # 待 J852 instrument 深挖（monkeypatch spy 逐守卫定位）。
-            if name.count("(") != name.count(")") or name.count("（") != name.count("）"):
-                return
-            if name in JUDICIAL_STOPWORDS:
-                return
-            # r947（J-0332 借鉴项 8，Veil PUBLIC_ORGS）：公开机构白名单——
-            # 法院/仲裁委/国有大行等公共机构名非个人信息不脱敏。
-            if is_public_org(name):
-                return
-            # r947：业务单据词混入（「缺少费用明细清单和银行」类跨词
-            # 命中，机构名不含清单/明细/流水等单据词素）。
-            if _ORG_DOCWORD_RE.search(name):
-                return
-            # r006：法规固定搭配（县级以上人民政府等）不作为机构命中
-            if legal_protected and _overlaps_any(s, e, legal_protected):
-                return
-            # r006：法院/政府类机构 0.64 压地址 0.63——救济句式
-            # 「依法直接向昌黎县人民法院」会被地址通道左滑吞成
-            # 「法直接向昌黎县人民法院」，法院/政府机构让 ORG 胜出后
-            # 地址命中因重叠被弃，句式骨架「依法直接向」得以保留。
-            score = 0.64 if name.endswith(("人民法院", "人民政府")) else 0.62
-            hits.append(RuleHit("ORG", s, e, name, score))
-            # r007：机构命中被 _split_org_address 剥掉的地理前缀（「蓬莱市
-            # 大辛店镇康荀农资经销处」剥出「康荀农资经销处」后前缀落地）
-            # 不再两头发空——前缀含区划时补一条 ADDRESS 命中，走同一映射
-            # 键（独立出现的镇名同键同假值），消除「半换半留」。
-            if s > m.start() and "ADDRESS" in enabled:
-                atail = _addr_tail_of_prefix(folded[m.start():s])
-                if atail:
-                    hits.append(RuleHit("ADDRESS", s - len(atail), s,
-                                        atail, 0.63))
 
         # J965（J-0347）：跨行孤 fragment 守卫——视图前置构建。去换行视图
         # 上 RE_ORG 的跨行匹配（原文区间含换行）按 folded 结束位置建索引；
@@ -1016,6 +1020,23 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
                               if h.type in ("ORG", "ADDRESS")]):
                 continue
             _emit_org(m)
+
+
+    # J986（J-0342）：行业词锚——「字号(2)+行业词(2)」4 字无后缀短
+    # 机构名（前雇主/表格压平/行内叙述形态：云帆网络/星河科技/宏拓
+    # 机械/律泰科技，blind3 ORG 泄漏 34 中 11 条此家族）。守卫：字号
+    # 首字须为品牌字（拒「算机网络」类词中碎片）+字号黑名单（拒
+    # 发展科技/现代物流类短语）+与既有 ORG 命中重叠让位（有后缀全
+    # 名由主循环接管）。J955 教训在案：验收线 evalAB 误伤 ≤+3、
+    # 噪声 ≥96%，不过即收紧或撤。
+    for m in RE_ORG_INDUSTRY.finditer(folded):
+        if m.group(1) in ORG_INDUSTRY_PREFIX_BLOCK \
+                or m.group(1)[0] not in ORG_INDUSTRY_BRAND_CHARS:
+            continue
+        _s, _e = m.start(), m.end()
+        if any(h.start < _e and h.end > _s for h in hits):
+            continue
+        _emit_org(m)
 
     # --- 地址（必含区划词或门牌尾词，无则跳过 finditer；
     #     分支B 门牌尾必含 \d，无数字段只跑分支A）
