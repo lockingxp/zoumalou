@@ -1059,6 +1059,16 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             if is_public_org(name):
                 continue
             if _ADDR_ORG_TAIL_RE.search(name):
+                # r965 审计 P1：机构尾转换前先 salvage 前缀噪声——电视台类
+                # 后缀新召回后，「能否到山东教育电视台」的介词「到」被地址
+                # 前缀滑行吞进，转换成 ORG 会把「到」一并脱敏区。与主 ORG
+                # 路同守卫（_ENTITY_PREFIX_NOISE_RE 触发 + 切到噪声终点），
+                # 切后不足 4 字或仍含噪声则保持原样（不拒绝，防明文泄漏）。
+                if _ENTITY_PREFIX_NOISE_RE.search(name):
+                    _clean_org = _org_strip_prefix_noise(name)
+                    if _clean_org and len(_clean_org) >= 4:
+                        s = e - len(_clean_org)
+                        name = _clean_org
                 hits.append(RuleHit("ORG", s, e, name, 0.62))
                 continue
             hits.append(RuleHit("ADDRESS", s, e, name, 0.63))
@@ -1738,6 +1748,13 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
         # 值部分（H37021948）收治，前缀「国药准字」保留（无个人信息）。
         for m in _RE_DRUG_APPROVAL_NO.finditer(folded):
             add("LICENSE_NO", m, 0.95, group=2)
+
+    # r965 审计 P1：证券简称（*ST张股类）——直接指向真实上市公司，同处
+    # 代码/全称已换而简称残留仍可关联。独立块（*ST张股无数字，放证件族
+    # has_digit 块内不触发）；按 ORG 收治（机构假名）。
+    if "ORG" in enabled:
+        for m in _RE_STOCK_ABBR.finditer(folded):
+            add("ORG", m, 0.85, group=1)
 
     # r006：PERSON 机构词素边界守卫——「白沙银」「齐鲁银」「商银行」
     # 「司目前」「简称海」类低置信人名命中实际是机构名/普通词被从中
