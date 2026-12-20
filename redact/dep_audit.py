@@ -149,10 +149,14 @@ def _origin_ok(origin) -> bool:
 # clone_from 预附着 + 注释载荷清空防孤儿对象 PII 残留，PDF 域
 # 6.21.4/7.3.1 双绿，全量零新增）。7.0.0 的短过滤器名移除等破坏性变更
 # 由双兼容层吸收，不再构成阻碍。
+# J998（2026-12-20）：下限上调 ≥7.4.2——7.4.0/7.4.1 另含 4 条 SEC 修复
+# （EncodedStreamObject/articles 上限/ASCII85 内存/XObject 解码保留，
+# DoS 类 CVSS 7.5），7.3.1 在修复面内；7.4 无 breaking 变更，双兼容
+# 契约在 7.4.2 复验通过。
 # 硬口径同 PDFium：只读 importlib.metadata，不联网、不写文件、异常回退 unknown。
 # ============================================================================
-PYPDF_MIN_VERSION = (7, 2, 0)
-PYPDF_MIN_VERSION_STR = "7.2.0"
+PYPDF_MIN_VERSION = (7, 4, 2)
+PYPDF_MIN_VERSION_STR = "7.4.2"
 
 
 @dataclass(frozen=True)
