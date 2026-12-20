@@ -203,6 +203,88 @@ def _all_char_boxes(textpage, text: str) -> List[Optional[Tuple[float, float, fl
     return boxes
 
 
+
+# ---- J-0356：上标数字并数感知（r981） ----
+
+# 上标判定阈值（相对前一个主线数字 char 的字号）
+_SUP_SIZE_RATIO = 0.85     # 字号 < 前数字字号 ×0.85
+_SUP_RAISE_RATIO = 0.15    # 基线抬升 > 前字号 ×0.15
+_SUP_GAP_RATIO = 0.35      # 水平间隙 < 前字号 ×0.35（charbox 是墨水框非
+                           # 步进宽度，分数形态实测间隙 0.26×字号，取 0.35
+                           # 容之；负间隙容至 -0.1×）
+_ASCII_DIGITS = "0123456789"
+
+
+def _superscript_match_text(textpage, text: str) -> str:
+    """J-0356：返回「上标数字已与主线数字分离」的匹配文本（等长）。
+
+    pypdf 7.1+ 与 pypdfium2 5.15 抽取时把「紧贴前一数字的小字号抬升
+    数字」（脚注标号/上标）并进前数（13800138000+上标2 →
+    138001380002），定长实体（PHONE 11 位等）边界守卫断匹配——J981
+    端到端实证：redact_pdf total=0、手机号全串残留产物。
+
+    逐 char 取字号与框，数字 char 同时满足
+      ①字号 < 前一主线数字字号 ×0.85
+      ②基线抬升 > 前字号 ×0.15
+      ③与前一主线数字水平紧贴（间隙 < 前字号 ×0.15）
+    判为上标延续，在匹配文本中原位替换为空格（等长 → raw 坐标与原
+    文一致，cover/boxes 下标不变；折叠层对数字间空白做删除，分隔恰
+    好消失、数字串恢复边界）。绘制仍用原 page_text——脚注标号非
+    PII，保留原文视觉。
+
+    仅游程内取字号/框（CJK 区零 C 调用）；异常或框缺失按非上标处理
+    （fail-open 到原始行为，不因 API 缺失阻断脱敏）。还原路径读产物
+    重绘文本（字号统一）不经过此处。
+    """
+    if not text or len(text) < 2:
+        return text
+    # 快路径：无相邻 ASCII 数字对直接返回（零 C 调用）
+    if not any(text[i] in _ASCII_DIGITS and text[i - 1] in _ASCII_DIGITS
+               for i in range(1, len(text))):
+        return text
+    from pypdfium2.raw import FPDFText_GetFontSize as _get_size
+
+    out = list(text)
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i] not in _ASCII_DIGITS:
+            i += 1
+            continue
+        # 数字游程 [i, j)
+        j = i
+        while j < n and text[j] in _ASCII_DIGITS:
+            j += 1
+        ref_size = ref_right = ref_bottom = None
+        k = i
+        while k < j:
+            box = None
+            size = 0.0
+            try:
+                size = float(_get_size(textpage, k))
+                box = textpage.get_charbox(k)
+            except Exception:
+                box = None
+            usable = box is not None and len(box) == 4 and size > 0
+            if not usable:
+                ref_size = ref_right = ref_bottom = None
+                k += 1
+                continue
+            left, bottom, right, top = box
+            if ref_size is not None:
+                gap = left - ref_right
+                if (size < ref_size * _SUP_SIZE_RATIO
+                        and bottom - ref_bottom > ref_size * _SUP_RAISE_RATIO
+                        and -ref_size * 0.1 <= gap < ref_size * _SUP_GAP_RATIO):
+                    out[k] = " "
+                    k += 1
+                    continue  # 上标延续：主线 ref 不更新
+            ref_size, ref_right, ref_bottom = size, right, bottom
+            k += 1
+        i = j
+    return "".join(out)
+
+
 # ---------------------------------------------------------------- 文本层重写
 
 
@@ -1157,11 +1239,17 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                     page_text = page_text_cache[page_index]
                     with _pdfium_section():
                         tp = fpage.get_textpage()
-                    folded = FoldedText(page_text)
-                    spans = _find_spans_in_text(page_text, engine, mapping)
+                    # J-0356（r981）：上标数字并数感知——匹配文本与绘制文本
+                    # 分离。spans 用 match_text 求得（上标数字已空格化），
+                    # 但 raw 坐标两串等长通用，cover/boxes 仍按原
+                    # page_text 下标；to_raw_span 须用 match_text 自己的
+                    # FoldedText 实例（折叠分段随空格化变化）。
+                    match_text = _superscript_match_text(tp, page_text)
+                    folded_match = FoldedText(match_text)
+                    spans = _find_spans_in_text(match_text, engine, mapping)
                     cover: List = [None] * len(page_text)
                     for sp in spans:
-                        rs, re_ = folded.to_raw_span(sp.f_start, sp.f_end)
+                        rs, re_ = folded_match.to_raw_span(sp.f_start, sp.f_end)
                         for i in range(rs, min(re_, len(page_text))):
                             cover[i] = sp
                         secrets.append(sp.plain)
