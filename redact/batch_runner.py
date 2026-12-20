@@ -255,11 +255,7 @@ def default_batch_workers() -> int:
         w = 1 if cpu <= 8 else 2
     else:
         w = base
-    # 信创国产 CPU 算力弱于同核数 x86（调研 2026-12），按性能分缩放；
-    # x86 基准机型 score=1.0 原样返回，历史行为不变。
-    from .cpu_tier import scale_workers
-
-    return scale_workers(w)
+    return w
 
 
 def _input_key(inputs: Sequence[str]) -> str:

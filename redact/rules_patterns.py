@@ -11,8 +11,7 @@ from typing import Optional
 
 from .dictionary import (ADDR_SUFFIX_RE, ADDR_VILLAGE_ORIENT_RE,
                          CASE_PROC_CHARS, OFFICER_ID_KEYWORDS, ORG_SUFFIXES,
-                         ORG_INDUSTRY_WORDS, ORG_INDUSTRY_PREFIX_BLOCK,
-                         ORG_INDUSTRY_BRAND_CHARS,
+                         ORG_INDUSTRY_WORDS,
                          _PROVINCE_CODES, _valid_birth_date)
 from .rules_person import (GS, GX, PLACEHOLDER, _D0, _D1, _D2, _DCN,
                            _alt_pattern, is_plausible_person_name)
@@ -1075,6 +1074,7 @@ _ORG_COMMON_WORD_BLOCK = frozenset({
     "案件名称", "字号名称", "证明目的", "拍摄地点",
     # 叙述/虚词（批次01-05 P1 实证）
     "内容", "方式", "要求", "虽然", "给予", "决定", "通过", "不得",
+    "会议资料", "会议记录", "会议纪要", "会议精神", "会议内容",
     "下列", "方法", "充分利用", "屋顶",
 })
 # J955：表格转文字键值——「公司 华腾，」「就诊医院 市三院。」表格列键+
@@ -1153,6 +1153,11 @@ _ENTITY_PREFIX_NOISE_RE = re.compile(
     # r966 审计 P1：角色前缀「实际控制人为」——「实际控制人为重庆市
     # 国有资产监督管理委员会」整段成键（0.74），真机构被叙述前缀裹挟。
     r"|实际控制人为"
+    # r967 审计 P1：排他句式「除XX公司外」——「除」打头吞进机构键
+    # （「除酒鬼酒股份有限公司」），真机构被排他介词裹挟。「除对」
+    # （除对XX提供担保）长片优先于「除」。
+    r"|除对"
+    r"|除"
     r")"
 )
 
@@ -1184,6 +1189,10 @@ _ORG_NOISE_HARD_RE = re.compile(
     # r966 审计 P1：与触发正则配对——「实际控制人为」切点取其终点，
     # 尾段为干净机构名。
     r"|实际控制人为"
+    # r967：与触发正则配对——「除对/除」切点取其终点，尾段为干净
+    # 机构名。「除对」长片优先。
+    r"|除对"
+    r"|除"
 )
 
 

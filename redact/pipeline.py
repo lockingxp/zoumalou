@@ -1790,9 +1790,7 @@ def _default_workers() -> int:
     """
     cpu = os.cpu_count() or 1
     if cpu <= 4:
-        from .cpu_tier import scale_workers
-
-        return scale_workers(min(cpu, 3))
+        return min(cpu, 3)
     total_gb = 16.0
     try:
         import ctypes
@@ -1814,9 +1812,7 @@ def _default_workers() -> int:
         total_gb = stat.ullTotalPhys / (2**30)
     except Exception:
         pass
-    from .cpu_tier import scale_workers
-
-    return scale_workers(min(cpu, 8 if total_gb <= 16 else 12))
+    return min(cpu, 8 if total_gb <= 16 else 12)
 
 
 def _apply_ort_thread_tuning(workers: int) -> None:
