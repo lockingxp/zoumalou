@@ -167,6 +167,35 @@ def _has_text(page_text: str) -> bool:
     return len(_CJK.findall(page_text)) >= 3 or len(re.findall(r"\d", page_text)) >= 5
 
 
+def _page_image_coverage(fpage) -> float:
+    """页面最大图片对象的面积占比（J-0368 混合页检测）。
+
+    混合页（「可搜索 PDF」扫描件：整页扫描图+隐形 OCR 文字层）的图片
+    对象覆盖近全页（~1.0）；文字页的配图（logo/印章/插图）覆盖远低于此。
+    取最大单图覆盖率，阈值判定交给调用方（0.5）。pdfium 不可用或枚举
+    失败时返回 0.0（退回文字页路径，不阻断）。
+    """
+    try:
+        from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
+
+        pw, ph = fpage.get_size()
+        if pw <= 0 or ph <= 0:
+            return 0.0
+        best = 0.0
+        for obj in fpage.get_objects():
+            if obj.type != FPDF_PAGEOBJ_IMAGE:
+                continue
+            try:
+                l, b, r, t = obj.get_bounds()
+            except Exception:
+                continue
+            area = max(0.0, r - l) * max(0.0, t - b)
+            best = max(best, area / (pw * ph))
+        return best
+    except Exception:
+        return 0.0
+
+
 def analyze(path: str) -> List[bool]:
     """返回每页是否为文字型。"""
     flags: List[bool] = []
@@ -1254,6 +1283,7 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
         # 取一遍（文字型大 PDF 等于全量抽取两遍）。这里把文本缓存下来供主
         # 循环复用，扫描页缓存空串（其文本无用且省内存）。
         is_text_pages: List[bool] = []
+        hybrid_pages: List[bool] = []
         page_text_cache: List[str] = []
         with _pdfium_section():
             for _i in range(n_pages):
@@ -1261,7 +1291,16 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                 _tp = _fp.get_textpage()
                 _text = _tp.get_text_range()
                 is_text = _has_text(_text)
+                # J-0368：混合页检测——有文字层但存在近整页大图的页面
+                # （「可搜索 PDF」扫描件：整页扫描图+隐形 OCR 文字层）。
+                # 这类页按文字页走 clean 只剥文本指令，图片像素中的原文
+                # 原样保留（提取图片即得原文+视觉重影）；标记后 clean 模式
+                # 对其走光栅化分支（渲染合成页+涂框+整页替换），图片与
+                # 文字层一并抹除。阈值 0.5：整页扫描图覆盖 ~1.0，文字页
+                # 配图（logo/印章/插图）远低于此。
+                _hyb = is_text and _page_image_coverage(_fp) >= 0.5
                 is_text_pages.append(is_text)
+                hybrid_pages.append(_hyb)
                 page_text_cache.append(_text if is_text else "")
                 _tp.close()
                 _fp.close()
@@ -1352,7 +1391,14 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                         boxes = _all_char_boxes(tp, page_text)
                     runs = _segment(page_text, cover, boxes)
 
-                    if mode == "raster":
+                    # J-0368：clean 模式遇混合页（图片+隐形文字层）转光栅化——
+                    # 真清洗只剥文本指令，图片像素中的原文原样保留；光栅化
+                    # 渲染合成页并按文字层 span 涂框，图片与文字层一并抹除。
+                    # overlay/raster 模式用户显式选择，不干预。
+                    _eff_mode = ("raster"
+                                 if (mode == "clean" and hybrid_pages[page_index])
+                                 else mode)
+                    if _eff_mode == "raster":
                         with _pdfium_section():
                             img = _render_page(fpage, scale=scale)
                             _ph = float(fpage.get_height())
@@ -1367,13 +1413,19 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                                 pg = writer.pages[page_index]
                             src_page = pg
                             n_raster += 1
-                            page_note = "文字页 光栅化脱敏"
+                            if hybrid_pages[page_index]:
+                                page_note = "混合页 光栅化脱敏（图片+文字层）"
+                                notes.append(
+                                    f"第 {page_index + 1} 页为图片+文字层混合页，"
+                                    f"已整页光栅化脱敏（图片像素中的原文一并抹除）")
+                            else:
+                                page_note = "文字页 光栅化脱敏"
                         else:
                             n_overlay += 1
                             page_note = "文字页 光栅化失败，原样保留"
                             notes.append(f"第 {page_index + 1} 页光栅化失败，"
                                          f"已原样保留，需人工确认")
-                    elif mode == "overlay":
+                    elif _eff_mode == "overlay":
                         layer = _make_text_layer(src_page, runs, cfg, draw_plain=False)
                         if layer:
                             src_page.merge_page(PdfReader(layer).pages[0])
