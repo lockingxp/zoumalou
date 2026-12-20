@@ -882,6 +882,38 @@ class RedactionEngine:
                 if _short and any(c in "省市区县镇乡村" for c in _short):
                     hit = rules.RuleHit("ADDRESS", hit.start,
                                         hit.end - 2, _short, hit.score)
+            # r963 审计 P2：地址候选头部时间词/职务介词裁剪——RE_ADDRESS
+            # 分支A 的前缀滑行字符类含数字与职务词，把「下午17点半左右
+            # 蓬莱区…」「工作人员到烟台市…」吞进地址（映射表实证「下午
+            # 17」独立成 ADDRESS、「点半左右」「工作人员到」入 ORG/ADDRESS
+            # 键），替换后时间信息与语句结构损坏。判据：第一个区划字
+            # （自治区整词优先）回退 2 字作专名起点，此前的前缀段含时段
+            # 词、「数字+点」形态或以介词「到/向/在/从」结尾 → 裁掉前缀
+            # 从专名起算（裁后不足 4 字放弃）；无区划字且整串 ≤6 字含
+            # 时段词的候选是时间碎片，整条拒掉。
+            if hit.type == "ADDRESS":
+                _txt = hit.text
+                _m_adm = re.search(
+                    r"自治区|省|市|区|县|旗|镇|乡|街道|村|社区|屯|寨", _txt)
+                if _m_adm:
+                    _back = 3 if _m_adm.group() == "自治区" else 2
+                    _adm_start = max(0, _m_adm.start() - _back)
+                    _head = _txt[:_adm_start]
+                else:
+                    _adm_start = -1
+                    _head = _txt
+                _trim_head = bool(re.search(
+                    r"(?:下午|上午|中午|傍晚|凌晨|半夜|\d{1,2}[点时])",
+                    _head)) or _head.endswith(("到", "向", "在", "从"))
+                if _trim_head:
+                    if _adm_start > 0:
+                        _cut = _txt[_adm_start:]
+                        if len(_cut) >= 4:
+                            hit = rules.RuleHit(
+                                "ADDRESS", hit.start + _adm_start,
+                                hit.end, _cut, hit.score)
+                    elif _adm_start < 0 and len(_txt) <= 6:
+                        continue
             if hit.type == "ID_CARD_SUSPECT":
                 # 疑似候选（校验位不过的身份证号）：留在候选集里以便随
                 # LRU 缓存一起复用，但**不进排除区**（它没被替换，不该让
