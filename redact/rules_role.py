@@ -216,6 +216,15 @@ def _scan_role_anchored(folded: str, masked: str,
                 # 该缺陷（锚定 3 字会把正确的主路 2 字覆盖掉）。
                 if b < len(folded) and seg[-1] + folded[b] in _common_words_active():
                     continue
+                # J1009（J-0367）：首二字词典词守卫（主路 r955 同判据回移植）
+                # ——「当事人双方签订」的锚定 3 字候选「双方签」实为高频词
+                # 「双方」+尾字「签」，非人名（右邻「签订」∈_HF∉COMMON，
+                # r015 守卫只查 _common 漏放）。候选首二字成词即拒，退档后
+                # 2 字「双方」被 name_ok 拒，零误放；真 3 字名「兰先谈」首二
+                # 字「兰先」非词不受影响（r019 锚定召回测试锁定）。
+                if seg[:2] in _HF_DICT_WORDS \
+                        and seg[:2] not in _HF_NAME_OK_WORDS:
+                    continue
                 if _overlaps_any(a, b, protected):
                     continue
                 if exclude is not None and _overlaps_any(a, b, exclude):
