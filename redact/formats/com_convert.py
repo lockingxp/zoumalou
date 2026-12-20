@@ -68,8 +68,9 @@ def _normalize_core_timestamps(dst: str) -> None:
         （KSOProductBuildVer 类构建指纹）。
     不归一则同一输入每次转换字节不同，击穿产物逐字节可复现门禁
     （e2e 实测两次摘要不同、唯一差异文件即转换件）。rsid/paraId/GUID 均为
-    编辑会话派生的非语义元数据，剥离不影响文档内容与版式；zip 其余部件
-    （含 ZipInfo 时间）原样复制，失败不抛（可用性优先）。
+    编辑会话派生的非语义元数据，剥离不影响文档内容与版式；r953 起 ZipInfo
+    条目时间一并固定为常数（原「原样复制」取舍经实测仍击穿 e2e 字节门禁），
+    失败不抛（可用性优先）。
     """
     _RSID_RE = re.compile(rb'\s+w:rsid w:val="[0-9A-Fa-f]+"')
     _PARAID_RE = re.compile(rb'\s+w14:paraId="[0-9A-Fa-f]+"')
@@ -79,6 +80,11 @@ def _normalize_core_timestamps(dst: str) -> None:
             items = [(i, zin.read(i.filename)) for i in zin.infolist()]
         with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
             for info, data in items:
+                # r953：ZipInfo 时间原样复制会让转换件每次保存字节不同
+                # （zip 条目时间=当前时间），同样击穿产物逐字节可复现
+                # 门禁——与 core.xml 归一同理固定为常数时间戳（zip 时间
+                # 非语义元数据，固定不影响可用性）。
+                info.date_time = (1980, 1, 1, 0, 0, 0)
                 low = info.filename.lower()
                 if low.endswith("docprops/core.xml"):
                     data = _CORE_TS_RE.sub(

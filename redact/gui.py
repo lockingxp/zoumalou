@@ -532,7 +532,10 @@ class MainWindow(QMainWindow):
         # 偏好存 QSettings（用户配置目录，仅一条 view_mode，非明文业务数据）。
         self._settings = QSettings("Zoumalou", "RedactView")
         # r617：首次运行协议——同意后才能继续使用。
-        if not str(self._settings.value("agreement_accepted", "")):
+        # r952：ZOUMALOU_HEADLESS=1（自动化测试/无显示环境）跳过模态弹窗——
+        # offscreen 下 dlg.exec() 无人点击会永久阻塞（实测卡死全量回归）。
+        if (not str(self._settings.value("agreement_accepted", ""))
+                and not os.environ.get("ZOUMALOU_HEADLESS")):
             if not self._show_first_run_agreement():
                 QApplication.quit()
                 return

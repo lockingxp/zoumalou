@@ -157,6 +157,19 @@ _ORG_FRAG_WORD_BLOCK = frozenset((
     "电话", "联系", "联系电话", "材料", "清单", "序号", "争议", "建议",
     "客户", "退款", "账户", "提交", "供应", "精密", "卫生", "劳动",
     "上周", "诉讼", "最高", "管理", "诉讼费退",
+    # r964 审计 P2（财报/政采语料可读性崩塌实证）：表格串行垃圾键
+    # 「公司联系方式公司」的 chunk 片段「联系方式」经 2-gram 召回把正文
+    # 全部「联系方式」换成地名串（线缆年报 L83/L91 两处+「和京州」类）；
+    # 「董事会战略委员会」键的片段「董事会」把「董事会秘书」换成
+    # 「华川绿秘书」。治理词/联系方式/品类词均无字号语义，全键命中
+    # 不受影响（只挡片段召回）。
+    "联系方式", "董事会", "监事会", "股东会", "股东大会",
+    "药品", "苗木", "交易",
+    # r965 审计 P1（物流判决书实证）：键「龙口市恒通汽车贸易有限公司」
+    # 的 chunk 片段「汽车」经 2-gram 召回把无关公司「北奔重型汽车集团」
+    # 的「汽车」换成假名切片（产物「北奔重型某某集团」），整名 ORG 漏召
+    # 叠加碎片误换。汽车为高频品类词、无字号语义。
+    "汽车",
 ))
 # 区划名（2 字简称形态；全称由 chunk 提取时的区划前缀剥离处理）：
 # 正文独立出现的行政区划属公开信息，不随字号传播（与产品「裸区划不脱」口径一致）。
@@ -598,6 +611,13 @@ _EN_PERSON_STOP = frozenset({
     "Add", "Added", "Turn", "Turned", "Start", "Started", "Stop",
     "Stopped", "Work", "Worked", "Play", "Played", "Live", "Lived",
     "Believe", "Believed", "Happen", "Happened", "Bring", "Brought",
+    # r957 审计 P1：疑问词/关系词——「When→Bsyj」「Who Pays→Rww Puih」
+    # 类新闻标题疑问句被当英文人名
+    "When", "Who", "What", "Where", "Why", "How", "Which", "Whose",
+    "Pays", "Pay", "Paid", "There", "Here", "Then", "Than", "Also",
+    "More", "Most", "Much", "Many", "Some", "Any", "All", "Both",
+    "Each", "Every", "No", "Nor", "Only", "Own", "Same", "So", "Too",
+    "Very", "Just", "Now", "One", "Two", "Three",
     "Hold", "Held", "Catch", "Caught", "Carry", "Carried", "Meet",
     "Met", "Pay", "Paid", "Send", "Sent", "Sit", "Sat", "Speak",
     "Spoken", "Stand", "Stood", "Understand", "Understood", "Watch",
@@ -653,6 +673,14 @@ _EN_PLACE_NAMES_LOWER = frozenset(
 _STRONG_STRUCTURED_TYPES = frozenset({
     "ID_CARD", "USCC", "PHONE", "EMAIL", "BANK_CARD", "ACCOUNT",
     "PLATE", "CASE_NO", "PASSPORT", "OFFICER_ID", "URL", "IP_ADDR", "DOC_NO",
+    # r965 审计 P1（农资案卷映射表实证）：登记/备案/许可/营业执照/驾驶证
+    # 族不入强结构表时，「农药登记证号：PD20110820」的值被 NER 打成
+    # passport/driver_license 标签（含 '20'/'SW'/'40' 碎片 span），与
+    # REG_NO/RECORD_NO 规则同文不同型——映射表同文三策略（REG_NO 假名/
+    # PASSPORT 全＊/碎片 '20'→＊＊）输出不一致，且部分遮罩泄漏真实前缀
+    # （PD201108＊＊）。证件号族值内不可能藏其他实体，规则命中区间对
+    # NER 整体排除。
+    "REG_NO", "RECORD_NO", "LICENSE_NO", "BUSINESS_REG", "DRIVER_LICENSE",
 })
 
 # r113：数字类实体——命中串可能用中文数字（一三八〇〇…）书写，
@@ -875,6 +903,38 @@ class RedactionEngine:
                 if _short and any(c in "省市区县镇乡村" for c in _short):
                     hit = rules.RuleHit("ADDRESS", hit.start,
                                         hit.end - 2, _short, hit.score)
+            # r963 审计 P2：地址候选头部时间词/职务介词裁剪——RE_ADDRESS
+            # 分支A 的前缀滑行字符类含数字与职务词，把「下午17点半左右
+            # 蓬莱区…」「工作人员到烟台市…」吞进地址（映射表实证「下午
+            # 17」独立成 ADDRESS、「点半左右」「工作人员到」入 ORG/ADDRESS
+            # 键），替换后时间信息与语句结构损坏。判据：第一个区划字
+            # （自治区整词优先）回退 2 字作专名起点，此前的前缀段含时段
+            # 词、「数字+点」形态或以介词「到/向/在/从」结尾 → 裁掉前缀
+            # 从专名起算（裁后不足 4 字放弃）；无区划字且整串 ≤6 字含
+            # 时段词的候选是时间碎片，整条拒掉。
+            if hit.type == "ADDRESS":
+                _txt = hit.text
+                _m_adm = re.search(
+                    r"自治区|省|市|区|县|旗|镇|乡|街道|村|社区|屯|寨", _txt)
+                if _m_adm:
+                    _back = 3 if _m_adm.group() == "自治区" else 2
+                    _adm_start = max(0, _m_adm.start() - _back)
+                    _head = _txt[:_adm_start]
+                else:
+                    _adm_start = -1
+                    _head = _txt
+                _trim_head = bool(re.search(
+                    r"(?:下午|上午|中午|傍晚|凌晨|半夜|\d{1,2}[点时])",
+                    _head)) or _head.endswith(("到", "向", "在", "从"))
+                if _trim_head:
+                    if _adm_start > 0:
+                        _cut = _txt[_adm_start:]
+                        if len(_cut) >= 4:
+                            hit = rules.RuleHit(
+                                "ADDRESS", hit.start + _adm_start,
+                                hit.end, _cut, hit.score)
+                    elif _adm_start < 0 and len(_txt) <= 6:
+                        continue
             if hit.type == "ID_CARD_SUSPECT":
                 # 疑似候选（校验位不过的身份证号）：留在候选集里以便随
                 # LRU 缓存一起复用，但**不进排除区**（它没被替换，不该让
@@ -888,6 +948,13 @@ class RedactionEngine:
             if not self._allowed(hit.type, hit.text):
                 continue
             rule_hits.append(hit)
+            # r955 审计：公开人物过滤补到规则路——此前只在 NER 分支生效，
+            # 规则路「马云」类候选（右跨界守卫修复后 2 字真身露出）绕过
+            # 白名单被误脱（Engine-马云不脱敏 测试原靠「马云创」吞字
+            # 串字面绕过，修复吞字后暴露）。
+            if hit.type in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                    and is_public_figure(hit.text):
+                continue
             out.append(Candidate(hit.type, hit.start, hit.end, hit.score,
                                  "rule", getattr(hit, "category", "")))
         # r732（大功能·网络资料2 英文小说人名）：raw 文本英文称谓+人名通道。
@@ -1023,6 +1090,25 @@ class RedactionEngine:
                     if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
                             and not is_plausible_person_name(strip_separators(text)):
                         continue
+                    # r955 审计 P2：tagger 人名切片跨界守卫——「授权书或者」
+                    # 的「权书」（授权|书，0.8）：候选左/右跨界二元组命中
+                    # 高频词典词或常用词即拒。真人名左右邻接不成词
+                    # （「王建国到」国到∅、「被告李建军提」军建∅）。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and 2 <= len(text) <= 3:
+                        _lb = (folded.folded[s - 1:s] + text[0]) if s > 0 else ""
+                        _rb = (text[-1] + folded.folded[e:e + 1]) \
+                            if e < len(folded.folded) else ""
+                        if (_lb and (_lb in rules._HF_DICT_WORDS
+                                     or _lb in rules._common_words_active())) \
+                                or (_rb and (_rb in rules._HF_DICT_WORDS
+                                             or _rb in rules._common_words_active())):
+                            continue
+                    # r957 审计 P1：国家/地区英文专名——「HttpClient When
+                    # China Pays」的 China 单独成 ORG（tagger 标 ORG 过
+                    # hygiene）；国家名非机构，与 _ORG_EN_STOP 同口径。
+                    if etype == "ORG" and text in rules._ORG_EN_STOP:
+                        continue
                     # r782：公开人物白名单——seatbelt 标注共识排除公众人物，
                     # 防过度脱敏（名人/机构名被误脱）。
                     if etype == "PERSON" and is_public_figure(strip_separators(text)):
@@ -1050,6 +1136,17 @@ class RedactionEngine:
                     # 整段拒绝，规则层 lazy 匹配另行 salvage 干净实体。
                     if etype in ("ORG", "ADDRESS") \
                             and _ENTITY_PREFIX_NOISE_RE.search(text):
+                        continue
+                    # r954 审计 P1（能源行业审计报告实测）：tagger 后缀锚
+                    # 无左界——「负债由本公司」「固定资产仅在与其有关的
+                    # 经济利益很可能流入本公司」整句成 ORG（0.82），入映
+                    # 射表后 r015 子串召回把「负债→京州」切片扩散全文，
+                    # 「资产负债表→资产京州表」「金融负债→金融京州」类
+                    # 全文错乱。规则层 _emit_org 有 hygiene 复核，NER 路
+                    # 原本没有——同口径补上：脏键整段拒绝（真机构由规则
+                    # 层 lazy 匹配独立产出，不漏）。
+                    if etype in ("ORG", "ADDRESS") \
+                            and rules._org_key_hygiene_bad(text):
                         continue
                     if not self._allowed(etype, text):
                         continue
@@ -1114,6 +1211,24 @@ class RedactionEngine:
             from .address_postprocess import postprocess_address
             out = arbitrate_score(folded.folded, out)
             out = postprocess_address(folded.folded, out)
+        # r956 审计 P1：ORG/ADDRESS 键卫生统一复核——规则路 ORG emit
+        # （RE_ORG lazy 左滑「符合法律规定和公司」类）此前部分不过
+        # hygiene，tagger 长串虽在 NER 分支过闸但规则路可绕过。ADDRESS
+        # 只用叙述词判据（「人员核查烟台市」类），不用 hf 判据——地址含
+        # 「阳光/花园/幸福」类高频词是正常成分（r452 地址系列回归实测）。
+        if out:
+            from .rules_postprocess import (_org_key_hygiene_bad,
+                                            _ORG_PROSE_MARK_RE)
+            kept = []
+            for c in out:
+                if c.type == "ORG" and _org_key_hygiene_bad(
+                        folded.folded[c.start:c.end]):
+                    continue
+                if c.type == "ADDRESS" and _ORG_PROSE_MARK_RE.search(
+                        folded.folded[c.start:c.end]):
+                    continue
+                kept.append(c)
+            out = kept
         return out
 
     def _suppress_judicial_names(self, folded: "FoldedText",
