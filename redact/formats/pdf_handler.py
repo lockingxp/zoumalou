@@ -1395,8 +1395,11 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                     # 真清洗只剥文本指令，图片像素中的原文原样保留；光栅化
                     # 渲染合成页并按文字层 span 涂框，图片与文字层一并抹除。
                     # overlay/raster 模式用户显式选择，不干预。
+                    # J1014 审计补：仅在有命中时转光栅化——无命中的混合页
+                    # 无需脱敏，整页转图徒增体积且无谓丢失文字层。
                     _eff_mode = ("raster"
-                                 if (mode == "clean" and hybrid_pages[page_index])
+                                 if (mode == "clean" and hybrid_pages[page_index]
+                                     and spans)
                                  else mode)
                     if _eff_mode == "raster":
                         with _pdfium_section():
