@@ -6,11 +6,13 @@ rules.py 下沉到 dictionary.py——依赖恢复单向，任何模块可独立
 
 from __future__ import annotations
 
-import re
+from . import rx as re  # J995（J-0359）：正则超时防护代理（regex 引擎+60s timeout）
 from typing import Optional
 
 from .dictionary import (ADDR_SUFFIX_RE, ADDR_VILLAGE_ORIENT_RE,
                          CASE_PROC_CHARS, OFFICER_ID_KEYWORDS, ORG_SUFFIXES,
+                         ORG_INDUSTRY_WORDS, ORG_INDUSTRY_PREFIX_BLOCK,
+                         ORG_INDUSTRY_BRAND_CHARS,
                          _PROVINCE_CODES, _valid_birth_date)
 from .rules_person import (GS, GX, PLACEHOLDER, _D0, _D1, _D2, _DCN,
                            _alt_pattern, is_plausible_person_name)
@@ -803,9 +805,10 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
                 break
             if any(c in inner for c in "。！？；，、："):
                 break
-            # r962 审计 P0：括号内是人名（「（古志鹏）〔2023〕39号」）不跨
-            # ——人名列表是标题成分不是机关代字，跨过后 CASE_NO 整段吞人名
-            # （（肥料）类案件类型词不是人名不受影响）。
+            # J965（J-0348）+ 对方 r962 审计 P0（J1004 合并取对方稳健版）：
+            # 括注内是人名时停止跨越——人名括注是标题成分不是机关代字，
+            # 跨过去会把整个标题行卷进案号脱敏区；strip 版兼容空白与
+            # 混用括号。「（肥料）」类机关代字括注不受影响。
             if is_plausible_person_name(inner.strip("（）()")):
                 break
             run += ls - op
@@ -823,6 +826,31 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
         ls -= 1
         run += 1
     return ls
+
+
+def _case_trim_head_bracket(folded: str, s: int) -> int:
+    """J965（J-0348）：案号 group(1) 头部括注是人名注记时剥出脱敏区。
+
+    RE_CASE_NO 的可选前置机关名槽 [（(]…[）)] 会把文书标题的人名括注
+    （「决定书（古志鹏）〔2023〕39号」）当机关名吃进 group(1)，左延展
+    再把整行标题卷入脱敏区，rebuild 只伪名化机关前缀与序号、括注内
+    人名明文保留。头部括注内容是人名时，脱敏区从括注之后（年份括号）
+    起算；「（肥料）」类机关代字括注不受影响，原样保留。
+    """
+    if s < len(folded) and folded[s] in _PAREN_OPEN:
+        depth = 0
+        for i in range(s, min(len(folded), s + 14)):
+            c = folded[i]
+            if c in _PAREN_OPEN:
+                depth += 1
+            elif c in _PAREN_CLOSE:
+                depth -= 1
+                if depth == 0:
+                    core = folded[s + 1:i]
+                    if core and is_plausible_person_name(core):
+                        return i + 1
+                    break
+    return s
 
 RE_DATE = re.compile(
     r"(?:19|20)\d{2}\s*[年\-/\.]\s*\d{1,2}\s*[月\-/\.]\s*\d{1,2}\s*日?"
@@ -964,6 +992,17 @@ _SECURITY_SEGMENTS = frozenset({"60", "00", "30", "68", "43", "83", "87", "11", 
 _ORG_SUFFIX_RE = "|".join(re.escape(s) for s in sorted(ORG_SUFFIXES, key=len, reverse=True))
 RE_ORG = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:" + _ORG_SUFFIX_RE + r")")
 RE_ORG_CENTER = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:[一-龥]{2}中心)")
+# J986（J-0342）：行业词锚——「字号(2)+行业词(2)」4 字无后缀短机构
+# 名。不做 CJK 边界守卫（行内形态「收购联众精密/为宏拓机械/律泰科技
+# 法务部」须可命中）；词中碎片（「计算机网络」的「算机网络」）由
+# rules.py 层字号首字品牌字白名单拒绝（算非品牌字）。右侧教育机构守
+# 卫：后跟（隔 ≤4 字）大学/学院/学校拒——「华中科技大学」类高校名
+# 碎片不作机构命中（高校为公开机构，整名由公开白名单/后缀路接管）。
+_ORG_INDUSTRY_RE = "|".join(
+    re.escape(w) for w in sorted(ORG_INDUSTRY_WORDS, key=len, reverse=True))
+RE_ORG_INDUSTRY = re.compile(
+    r"([一-龥]{2})(?:" + _ORG_INDUSTRY_RE + r")"
+    r"(?![一-龥]{0,4}(?:大学|学院|学校))")
 # J848（J-0289）：股份类机构全称——「中国银行股份有限公司福州市分行」。
 # RE_ORG lazy 左端在「银行」锚最短完成切出「中国银行」，中段「股份有限
 # 公司」整串==后缀被 r008 丢弃，尾段「福州市分行」独立成键——全称被切
@@ -1017,6 +1056,27 @@ RE_ORG_EN = re.compile(
 # 全称已脱而简称裸奔（blind3 实证：浙江恒泰精密科技股份有限公司（下称恒泰）
 # 简称泄漏）。简称按 ORG 高分登记。
 RE_ORG_ABBR = re.compile(r"[（(](?:以下简称|下称|简称)([一-龥A-Za-z0-9]{2,6})[)）]")
+# r966 审计 P0×2/P1 实证：max_recall NER 把高频双字常用词/财经词/公文词
+# 误判为 ORG/ADDRESS 建键，known 召回（r505 起 2 字键放行）再把键放大到
+# 全文（「资产」x413→＊＊、「公司」x1289→＊＊，整份产物不可用）。机构名/
+# 地址不含这些词素——**整词**命中即拒（不拦「XX公司」「资产管理有限公司」
+# 等含后缀的合法长名，那些整词不在表内）。
+_ORG_COMMON_WORD_BLOCK = frozenset({
+    # 财经/会计（批次04 首旅半年报、批次05 医疗财务附注 P0 实证）
+    "公司", "人民币", "余额", "资产", "负债", "金额", "上市", "能源",
+    "股份", "企业", "机构", "风险", "监管", "技术", "会议", "本行",
+    "承诺", "审议", "发行", "经济", "作为", "实现", "取得", "适用",
+    "不适用", "同一控制", "半年度报告", "金融资产", "营业收入",
+    "流动资产", "流动负债", "资产负债", "财务报告", "财务报表",
+    "信用", "期初余额", "期末余额", "期初", "期末", "余额",
+    "合同资产", "合同负债", "合同履约", "合同结算", "合同取得成本",
+    # 公文/政务（时永久案卷 P1 实证）
+    "机关", "发证机关", "本机关", "发证日期", "审核部门", "工作单位",
+    "案件名称", "字号名称", "证明目的", "拍摄地点",
+    # 叙述/虚词（批次01-05 P1 实证）
+    "内容", "方式", "要求", "虽然", "给予", "决定", "通过", "不得",
+    "下列", "方法", "充分利用", "屋顶",
+})
 # J955：表格转文字键值——「公司 华腾，」「就诊医院 市三院。」表格列键+
 # 空格+裸值（无后缀锚的机构简称，RE_ORG 不接）。值限 2-6 字+后界标点。
 RE_ORG_KV = re.compile(
@@ -1090,6 +1150,9 @@ _ENTITY_PREFIX_NOISE_RE = re.compile(
     # 「到」同（电视台后缀新召回后「能否到山东教育电视台」类吞介词）。
     r"|否"
     r"|到"
+    # r966 审计 P1：角色前缀「实际控制人为」——「实际控制人为重庆市
+    # 国有资产监督管理委员会」整段成键（0.74），真机构被叙述前缀裹挟。
+    r"|实际控制人为"
     r")"
 )
 
@@ -1118,6 +1181,9 @@ _ORG_NOISE_HARD_RE = re.compile(
     # 的介词「到」被地址前缀滑行吞进——到为虚词字素，真机构名不含，
     # salvage 切点取其终点（与触发正则的 否/到 配对）。
     r"|到"
+    # r966 审计 P1：与触发正则配对——「实际控制人为」切点取其终点，
+    # 尾段为干净机构名。
+    r"|实际控制人为"
 )
 
 
@@ -1323,6 +1389,7 @@ __all__ = [
     "_PAREN_OPEN",
     "_match_open_paren",
     "_extend_case_prefix",
+    "_case_trim_head_bracket",
     "_trim_case_person_prefix",
     "RE_DATE",
     "RE_DATE_EN",
@@ -1345,11 +1412,13 @@ __all__ = [
     "RE_ORG",
     "RE_ORG_CENTER",
     "RE_ORG_LTD_FULL",
+    "RE_ORG_INDUSTRY",
     "RE_ORG_EN",
     "RE_ORG_ABBR",
     "RE_ORG_KV",
     "_ORG_EN_SUFFIX_RE",
     "_ORG_EN_STOP",
+    "_ORG_COMMON_WORD_BLOCK",
     "_ORG_SUFFIX_TAIL_RE",
     "_ORG_ROOM_NOISE_RE",
     "_ENTITY_PREFIX_NOISE_RE",
