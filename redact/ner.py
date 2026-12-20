@@ -19,7 +19,7 @@ NER 主要用于兜住「无结构的中文人名、合作社名、村镇地址�
 from __future__ import annotations
 
 import os
-import re
+from . import rx as re  # J995（J-0359）：正则超时防护代理（regex 引擎+60s timeout）
 import threading
 import warnings
 from typing import Dict, List, Optional, Sequence, Tuple
