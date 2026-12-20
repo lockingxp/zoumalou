@@ -165,6 +165,11 @@ _ORG_FRAG_WORD_BLOCK = frozenset((
     # 不受影响（只挡片段召回）。
     "联系方式", "董事会", "监事会", "股东会", "股东大会",
     "药品", "苗木", "交易",
+    # r965 审计 P1（物流判决书实证）：键「龙口市恒通汽车贸易有限公司」
+    # 的 chunk 片段「汽车」经 2-gram 召回把无关公司「北奔重型汽车集团」
+    # 的「汽车」换成假名切片（产物「北奔重型某某集团」），整名 ORG 漏召
+    # 叠加碎片误换。汽车为高频品类词、无字号语义。
+    "汽车",
 ))
 # 区划名（2 字简称形态；全称由 chunk 提取时的区划前缀剥离处理）：
 # 正文独立出现的行政区划属公开信息，不随字号传播（与产品「裸区划不脱」口径一致）。
@@ -668,6 +673,14 @@ _EN_PLACE_NAMES_LOWER = frozenset(
 _STRONG_STRUCTURED_TYPES = frozenset({
     "ID_CARD", "USCC", "PHONE", "EMAIL", "BANK_CARD", "ACCOUNT",
     "PLATE", "CASE_NO", "PASSPORT", "OFFICER_ID", "URL", "IP_ADDR", "DOC_NO",
+    # r965 审计 P1（农资案卷映射表实证）：登记/备案/许可/营业执照/驾驶证
+    # 族不入强结构表时，「农药登记证号：PD20110820」的值被 NER 打成
+    # passport/driver_license 标签（含 '20'/'SW'/'40' 碎片 span），与
+    # REG_NO/RECORD_NO 规则同文不同型——映射表同文三策略（REG_NO 假名/
+    # PASSPORT 全＊/碎片 '20'→＊＊）输出不一致，且部分遮罩泄漏真实前缀
+    # （PD201108＊＊）。证件号族值内不可能藏其他实体，规则命中区间对
+    # NER 整体排除。
+    "REG_NO", "RECORD_NO", "LICENSE_NO", "BUSINESS_REG", "DRIVER_LICENSE",
 })
 
 # r113：数字类实体——命中串可能用中文数字（一三八〇〇…）书写，
