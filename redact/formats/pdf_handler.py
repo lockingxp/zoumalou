@@ -648,6 +648,10 @@ def _ocr_word_boxes(img, log=None) -> List:
         return []
 
 
+# Z-0367/Z-0231：代称原位写入字体路径缓存（""=未探测，None=探测失败）。
+_ALIAS_FONT_PATH = ""
+
+
 def _ocr_low_quality(boxes: List) -> bool:
     """r73：页面 OCR 词级框数是否低到「基本没读出来」的程度。
 
@@ -660,6 +664,72 @@ def _ocr_low_quality(boxes: List) -> bool:
     if not ocr.available():
         return False
     return ocr._is_low_quality_box_count(len(boxes))
+
+
+def _sample_bg_color(img_rgb, sx0: float, sx1: float, y0: float) -> Tuple[int, int, int]:
+    """Z-0231：覆盖框上缘外侧取一行像素的中位色作底色。
+
+    扫描件底色通常不是纯白（泛黄/灰底），白块填充会留可见人工痕迹；
+    取框上缘外 3px 一行的中位色（中位抗上一行文字笔画干扰）。
+    """
+    import numpy as np
+
+    h, w = img_rgb.shape[:2]
+    y = max(0, min(int(y0) - 3, h - 1))
+    x0 = max(0, int(sx0))
+    x1 = min(w, int(sx1))
+    if x1 <= x0:
+        return (255, 255, 255)
+    row = img_rgb[y, x0:x1, :3].reshape(-1, 3)
+    med = np.median(row, axis=0)
+    return int(med[0]), int(med[1]), int(med[2])
+
+
+def _alias_font(size: int):
+    """Z-0231：取代称原位写入用的 CJK 字体（PIL/FreeType 侧候选）。"""
+    from PIL import ImageFont
+
+    global _ALIAS_FONT_PATH
+    if _ALIAS_FONT_PATH == "":
+        try:
+            from .cnfont import pil_font_paths
+
+            for p in pil_font_paths():
+                try:
+                    ImageFont.truetype(p, 12)
+                    _ALIAS_FONT_PATH = p
+                    break
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        if _ALIAS_FONT_PATH == "":
+            _ALIAS_FONT_PATH = None
+    if not _ALIAS_FONT_PATH:
+        return None
+    try:
+        return ImageFont.truetype(_ALIAS_FONT_PATH, max(6, size))
+    except Exception:
+        return None
+
+
+def _fit_alias_font(alias: str, max_w: float, max_h: float, font_cache: dict):
+    """Z-0231：字号适配——自基线（框高 0.72）逐 px 递减至代称宽 ≤ 框宽。
+
+    下限 6px；仍溢出按 6px 写入（jishi 同口径：宁可溢出不可不写）。
+    """
+    size = max(6, int(max_h * 0.72))
+    while size >= 6:
+        font = font_cache.get(size)
+        if font is None:
+            font = _alias_font(size)
+            font_cache[size] = font
+        if font is None:
+            return None
+        if font.getlength(alias) <= max_w:
+            return font
+        size -= 1
+    return font_cache.get(6)
 
 
 def _redact_image_with_boxes(img, boxes, engine, mapping, cfg, log=None,
@@ -675,6 +745,14 @@ def _redact_image_with_boxes(img, boxes, engine, mapping, cfg, log=None,
 
     draw = ImageDraw.Draw(img)
     hits = 0
+    # Z-0231：非 mask 策略改为「底色采样抹除 + 代称原位写入 + 字号适配」。
+    # aliased=已写过代称的替换值（跨行同实体只在首段写，后续段只抹除）；
+    # img_rgb 惰性转换（仅出现非 mask 命中时才做整页 np 转换）。
+    import numpy as np
+
+    aliased: set = set()
+    img_rgb = None
+    font_cache: dict = {}
     for box, text, _score in boxes:
         if not text or not text.strip():
             continue
@@ -700,8 +778,23 @@ def _redact_image_with_boxes(img, boxes, engine, mapping, cfg, log=None,
             sx0 = x0 + w * before / n_chars
             sx1 = x0 + w * after / n_chars
             pad = max(1, h * 0.04)
-            fill = (0, 0, 0) if cfg.strategy_for(sp.type) == "mask" else (255, 255, 255)
-            draw.rectangle([sx0 - pad, y0 - pad, sx1 + pad, y1 + pad], fill=fill)
+            if cfg.strategy_for(sp.type) == "mask":
+                draw.rectangle([sx0 - pad, y0 - pad, sx1 + pad, y1 + pad],
+                               fill=(0, 0, 0))
+                hits += 1
+                continue
+            # Z-0231：像素抹除（底色采样填充，非纯白块）+ 代称原位写入。
+            if img_rgb is None:
+                img_rgb = np.asarray(img.convert("RGB"))
+            bg = _sample_bg_color(img_rgb, sx0 - pad, sx1 + pad, y0 - pad)
+            draw.rectangle([sx0 - pad, y0 - pad, sx1 + pad, y1 + pad], fill=bg)
+            alias = getattr(sp, "replacement", "") or ""
+            if alias and alias not in aliased:
+                aliased.add(alias)
+                font = _fit_alias_font(alias, sx1 - sx0, h, font_cache)
+                if font is not None:
+                    draw.text((sx0, (y0 + y1) / 2), alias, font=font,
+                              fill=(0, 0, 0), anchor="lm")
             hits += 1
 
     # r92 P1：扫描页同样可选计数提示（只提示，不对印章做额外遮挡）。

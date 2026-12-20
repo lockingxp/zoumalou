@@ -35,6 +35,21 @@ from .rules_person import (
     _VERB_FUNC_TAILS,
 )  # noqa: E402
 
+# J-0366 提速：四个外国名扫描器的首字符预筛集。命中 span 的首字符必等于
+# 某词典名的首字符，故非该集合内的首字符位置可整段跳过贪心长度循环
+# （英文 scanners 每位置最多 ~37 次切片+查表，中文语料 98% 位置可跳过）。
+# 语义零变化：matched 要求 masked[i:i+length] 与词典名逐字相等。
+_FOREIGN_PERSON_NAMES_EN_FIRST = frozenset(
+    n[0] for n in _FOREIGN_PERSON_NAMES_EN_FROZEN) | frozenset(
+    n[0] for n in _FOREIGN_PERSON_NAMES_EN_NOSPACE)
+_FOREIGN_PLACE_NAMES_EN_FIRST = frozenset(
+    n[0] for n in _FOREIGN_PLACE_NAMES_EN_FROZEN) | frozenset(
+    n[0] for n in _FOREIGN_PLACE_NAMES_EN_NOSPACE)
+_FOREIGN_PERSON_NAMES_FIRST = frozenset(
+    n[0] for n in _FOREIGN_PERSON_NAMES_FROZEN)
+_FOREIGN_PLACE_NAMES_FIRST = frozenset(
+    n[0] for n in _FOREIGN_PLACE_NAMES_FROZEN)
+
 
 # ---------------------------------------------------------------- 角色锚定召回
 # r005（r428 P1 定向复现，法院公告语料）：识别层对「原告万良富」「被告陈碧珍」
@@ -231,10 +246,14 @@ def _scan_foreign_names(masked: str):
     逐位置检查 masked[i:] 是否以某个 FOREIGN_PERSON_NAME 开头，
     由长到短取最长命中（避免「特朗普」被「特朗」截断——虽然「特朗」
     不在词典里，但通用逻辑保证长词优先）。
+    J-0366：首字符预筛——非词典名首字符的位置直接前进，省整段长度循环。
     """
     n = len(masked)
     i = 0
     while i < n:
+        if masked[i] not in _FOREIGN_PERSON_NAMES_FIRST:
+            i += 1
+            continue
         matched = False
         for length in range(min(8, n - i), 1, -1):
             seg = masked[i:i + length]
@@ -248,10 +267,16 @@ def _scan_foreign_names(masked: str):
 
 
 def _scan_foreign_places(masked: str):
-    """r150：扫描外国地名中文音译名（词典命中即产出 ORG span）。"""
+    """r150：扫描外国地名中文音译名（词典命中即产出 ORG span）。
+
+    J-0366：首字符预筛——非词典名首字符的位置直接前进，省整段长度循环。
+    """
     n = len(masked)
     i = 0
     while i < n:
+        if masked[i] not in _FOREIGN_PLACE_NAMES_FIRST:
+            i += 1
+            continue
         matched = False
         for length in range(min(10, n - i), 1, -1):
             seg = masked[i:i + length]
@@ -268,10 +293,14 @@ def _scan_foreign_person_names_en(masked: str):
     """r150：扫描外国人名英文原文（词典命中即产出 PERSON span）。
 
     折叠文本中空格被删除（拉丁字符间），需同时检查原文与空格移除变体。
+    J-0366：首字符预筛——非词典名首字符的位置直接前进，省整段长度循环。
     """
     n = len(masked)
     i = 0
     while i < n:
+        if masked[i] not in _FOREIGN_PERSON_NAMES_EN_FIRST:
+            i += 1
+            continue
         matched = False
         for length in range(min(40, n - i), 3, -1):
             seg = masked[i:i + length]
@@ -291,10 +320,16 @@ def _scan_foreign_person_names_en(masked: str):
 
 
 def _scan_foreign_place_names_en(masked: str):
-    """r150：扫描外国地名英文原文（词典命中即产出 ORG span）。"""
+    """r150：扫描外国地名英文原文（词典命中即产出 ORG span）。
+
+    J-0366：首字符预筛——非词典名首字符的位置直接前进，省整段长度循环。
+    """
     n = len(masked)
     i = 0
     while i < n:
+        if masked[i] not in _FOREIGN_PLACE_NAMES_EN_FIRST:
+            i += 1
+            continue
         matched = False
         for length in range(min(40, n - i), 3, -1):
             seg = masked[i:i + length]
@@ -334,6 +369,11 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     protected = prepare_ranges(_book_title_ranges(folded))
     exclude = prepare_ranges(exclude)
     n = len(masked)
+    # J-0366 提速：热路径守卫词表提升为局部变量（原每候选 2 次
+    # _common_words_active() 函数调用 + 3 次模块级全局查找）。
+    _common = _common_words_active()
+    _hf = _HF_DICT_WORDS
+    _hf_ok = _HF_NAME_OK_WORDS
 
     # 第一路：少数民族/外族姓名（含 · 分隔符，不以汉字姓氏起头）
     dot_spans: List[Tuple[int, int]] = []
@@ -445,8 +485,8 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
         # 词界在候选左侧一个字。r955：高频词典词并入（「会计总计」的计总、
         # 「现金后」的金后——界词不在 838 常用词表内）。
         _left_bi = masked[i - 1] + masked[i] if i > 0 else ""
-        if _left_bi and (_left_bi in _common_words_active()
-                         or _left_bi in _HF_DICT_WORDS):
+        if _left_bi and (_left_bi in _common
+                         or _left_bi in _hf):
             i += 1
             continue
         # r955 审计 P2（上市公司章程/议事规则语料实测）：跨词切片守卫——
@@ -456,16 +496,16 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
         # tagger 对「王建国」0.8/1.0 稳定；「建国」高频词不伤锚定路）。
         # r955 补：常用词表并入检查（「和中国的」中国∈常用词不在 hf 表）。
         _mid_bi = masked[i + 1:i + 3]
-        if _mid_bi and _mid_bi not in _HF_NAME_OK_WORDS \
-                and (_mid_bi in _HF_DICT_WORDS
-                     or _mid_bi in _common_words_active()):
+        if _mid_bi and _mid_bi not in _hf_ok \
+                and (_mid_bi in _hf
+                     or _mid_bi in _common):
             i += 1
             continue
         # r955 补：首二字即高频词（「查阅前条」的查阅|前）——3 字候选为
         # 词+尾字跨词切片，整段跳过（2 字候选由 is_plausible 高频词守卫
         # 另行拒绝；「东方」类复姓兼词由 tagger 兜底）。
-        if masked[i:i + 2] in _HF_DICT_WORDS \
-                and masked[i:i + 2] not in _HF_NAME_OK_WORDS:
+        if masked[i:i + 2] in _hf \
+                and masked[i:i + 2] not in _hf_ok:
             i += 1
             continue
         matched = False
@@ -503,7 +543,7 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
             # r955：高频词典词并入（「章程细则」的细则、「董事行为」的行为）。
             if i + length < n:
                 _right_bi = name[-1] + masked[i + length]
-                if _right_bi in _common_words_active() or _right_bi in _HF_DICT_WORDS:
+                if _right_bi in _common or _right_bi in _hf:
                     continue
             # r307 / Z-0040：地址片段误切人名守卫。
             # 「…路五号」「忠孝東路五段100號」里的「路五」会被当成
