@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-import re
+from . import rx as re  # J995（J-0359）：正则超时防护代理（regex 引擎+60s timeout）
 from typing import Optional
 
 from .dictionary import ORG_SUFFIXES

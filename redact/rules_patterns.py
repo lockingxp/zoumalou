@@ -6,7 +6,7 @@ rules.py 下沉到 dictionary.py——依赖恢复单向，任何模块可独立
 
 from __future__ import annotations
 
-import re
+from . import rx as re  # J995（J-0359）：正则超时防护代理（regex 引擎+60s timeout）
 from typing import Optional
 
 from .dictionary import (ADDR_SUFFIX_RE, ADDR_VILLAGE_ORIENT_RE,

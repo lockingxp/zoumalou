@@ -51,6 +51,12 @@ Pillow>=13.0.0           # 图片涂黑
 #                    GHSA-537c-gmf6-5ccf)
 # 本机开发环境已运行 51.0.1；旧下限 41.0.0 对 41.x~47.x 不设防。
 cryptography>=48.0.1     # 映射表 AES-256-GCM 加密
+# 正则超时防护引擎（J995 / J-0359）：redact/rx.py 代理层的编译引擎，
+# 所有规则正则的扫描/替换调用自动带 timeout=60s——catastrophic
+# backtracking（ReDoS）运行时兜底，超时跳过该 pattern 不中断流程。
+# regex 与标准 re 高度兼容（超集，V0 语义一致）；缺失时 rx.py 降级
+# 标准 re（无超时，功能等价）。
+regex>=2024.11.6
 # 图形界面
 PySide6>=6.5.0           # GUI（LGPL）
 
