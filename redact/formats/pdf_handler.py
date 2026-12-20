@@ -1121,6 +1121,13 @@ def _strip_dangerous_annotations(page) -> bool:
                 if sub in _WIDGET_SUBTYPES:
                     # J1017（J-0370）：表单字段组件无条件剥离——/V 值与 /AP
                     # 外观流均为 PII 载体（页面文本层脱敏不覆盖表单值）。
+                    # J1018 审计补：/FT /Sig 签名组件豁免——其 /AP 外观流
+                    # 渲染电子签章章面（组织身份非 PII），剥离会抹掉可见
+                    # 章面；签名本身脱敏改写后已失效（J-0004 告警须重签），
+                    # 保留组件只影响 cryptostate 不影响安全。
+                    if obj.get("/FT") == "/Sig":
+                        kept.append(a)
+                        continue
                     _sanitize_annot_payload(obj)
                     removed += 1
                     continue
