@@ -23,7 +23,7 @@ from typing import Optional
 
 from .dictionary import ORG_SUFFIXES
 from . import rules_person as _rp
-from .rules_person import _DIV_TAILS, is_plausible_person_name, _HF_DICT_WORDS as _HF_DICT_WORDS_ORG
+from .rules_person import _DIV_TAILS, is_plausible_person_name
 from .rules_patterns import _ORG_SUFFIX_TAIL_RE
 
 # ---------------------------------------------------------------- 机构/地址：命中后前置清洗（去过度贪婪）
@@ -395,6 +395,22 @@ _ORG_PROSE_MARKS = (
     # ORG（完整机构名须含公司字号，全资/控股是关系描述词）；「近期我
     # 公司」（近期为时间副词）
     " 函询 全资 控股 参股 近期 质押"
+    # r963 审计 P1/P2（财经/政采/执法语料 ORG lazy 左滑吞叙述语，映射表
+    # 27 条脏键实证）：「同时本次发行数量不超过本次发行前公司」「最近12
+    # 个月截至目前公司」「获得中国证券监督管理委员会」「债项目和收购万丰
+    # 飞机工业有限公司」「公司深耕中高端精选服务酒店」「定位为高端社区
+    # 生活酒店」「本保荐机构同意保荐君亭酒店」「收购国内知名高端度假酒店」
+    # 「资产负债率（母公司」「各地子公司」「公司董事会审计委员会」（董事
+    # 会治理链保留、叙述头吞进）「新兽药产品研发情况…公司」「点半左右
+    # 蓬莱区…快递超市」「终结报告01农药捷欧百货」（.doc 文件名路）。
+    # 逐词预检 jieba「词+机构后缀」零高频冲突；「产品」单独加会误杀
+    # 「XX产品质量检验中心」类真机构，改收「产品研发」精准串。
+    " 同时 本次 超过 最近 目前 获得 收购 深耕 定位 知名 高端"
+    " 中端 各地 母公司 资产负债 同意 保荐 高峰 终结 左右 点半 产品研发"
+    # r963 实测：ORG lazy 左滑吞时段词——「上午10点到烟台市…人民法院」
+    # （法院名前的时间叙述被吞，替换后开庭时间损坏）。时段词真机构名
+    # 绝不含（「上午/下午/中午/傍晚/凌晨/半夜」逐词预检零冲突）。
+    " 上午 下午 中午 傍晚 凌晨 半夜"
 )
 _ORG_PROSE_MARK_RE = re.compile("|".join(_ORG_PROSE_MARKS.split()))
 
