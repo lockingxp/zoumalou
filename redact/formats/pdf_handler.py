@@ -1029,6 +1029,10 @@ def _scan_policy(mem: Dict) -> Dict:
 # r209/r213：页面级危险注释（PII 载体）剥离集合
 _LINK_SUBTYPES = {"/Link", "/FileAttachment"}
 _TEXT_ANNOT_SUBTYPES = {"/FreeText", "/Text", "/Stamp", "/Comment"}
+# J1017（J-0370）：/Widget=表单字段组件——字段 /V 值是独立于页面文本层的
+# PII 载体（脱敏只处理页面文本层），外观流 /AP 还会把值渲染成可见文字。
+# 脱敏交付件非可填写表单，宁多杀口径与 Link 一致：无条件剥离。
+_WIDGET_SUBTYPES = {"/Widget"}
 
 
 def _sanitize_annot_payload(obj) -> None:
@@ -1114,6 +1118,12 @@ def _strip_dangerous_annotations(page) -> bool:
                     _sanitize_annot_payload(obj)
                     removed += 1
                     continue
+                if sub in _WIDGET_SUBTYPES:
+                    # J1017（J-0370）：表单字段组件无条件剥离——/V 值与 /AP
+                    # 外观流均为 PII 载体（页面文本层脱敏不覆盖表单值）。
+                    _sanitize_annot_payload(obj)
+                    removed += 1
+                    continue
                 if sub in _TEXT_ANNOT_SUBTYPES:
                     # 文本型注释仅在有可见文本时剥离（无 /Contents 的纯图形标记保留）
                     c = obj.get("/Contents")
@@ -1133,6 +1143,47 @@ def _strip_dangerous_annotations(page) -> bool:
         return True
     except Exception:
         return False
+
+
+def _strip_dangerous_catalog(writer) -> None:
+    """J1017（J-0370）：剥离文档级危险对象（写盘前调用一次）。
+
+    r209/r213 只剥页级注释；7.x ``clone_from`` 会把文档级 catalog 对象
+    整体克隆进产物——/OpenAction（打开即执行的 JS 动作）、/Names
+    /JavaScript（文档级脚本名树）、/AcroForm（表单字段 /V 值是独立于
+    页面文本层的 PII 载体，/XFA 数据即整份表单 XML）全部残留
+    （J1016 探针 _probe_j1016_pdfobj.py 实证）。本函数清理：
+      * /OpenAction 整删（脱敏产物无合法打开动作场景，宁多杀）；
+      * /Names 的 /JavaScript 子树整删（/Dests 等其他 Names 保留）；
+      * /AcroForm 整删（字段值+外观流均为 PII 载体；产物为脱敏交付件
+        而非可填写表单；页级 /Widget 注释由 _strip_dangerous_annotations
+        同步剥离，字段对象失去全部引用后不落盘）。
+    还原流程（restore_pdf）不调用本函数，保留原始文档结构（同注释剥离口径）。
+    """
+    try:
+        root = writer._root_object
+    except Exception:
+        return
+    try:
+        if "/OpenAction" in root:
+            del root["/OpenAction"]
+    except Exception:
+        pass
+    try:
+        names = root.get("/Names")
+        if names is not None:
+            names = names.get_object() if hasattr(names, "get_object") else names
+            if "/JavaScript" in names:
+                del names["/JavaScript"]
+            if not names:
+                del root["/Names"]
+    except Exception:
+        pass
+    try:
+        if "/AcroForm" in root:
+            del root["/AcroForm"]
+    except Exception:
+        pass
 
 
 def detect_signature_fields(reader) -> int:
@@ -1563,6 +1614,10 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                 _strip_dangerous_annotations(pg)  # r209/r213：剥离危险注释防 PII 泄漏
                 if not _py7:
                     writer.add_page(pg)  # 7.x 页已随 clone_from 附着，勿重复
+
+        # J1017（J-0370）：文档级危险对象清理（/OpenAction//Names JS//
+        # AcroForm）——7.x clone_from 整体克隆 catalog，页级剥离不覆盖。
+        _strip_dangerous_catalog(writer)
 
     with open(dst, "wb") as fh:
         writer.write(fh)
