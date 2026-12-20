@@ -33,7 +33,8 @@ from lxml import etree
 from ..textnorm import normalize_for_key
 
 # 只有能无损抽到文本层的格式才做文本自检；word_ole(.doc)/image 无文本层。
-SUPPORTED_KINDS = frozenset({"word_zip", "sheet", "pdf", "ofd", "text"})
+# J-0323：sqlite 产物可全表抽取单元格文本，纳入残留自检。
+SUPPORTED_KINDS = frozenset({"word_zip", "sheet", "pdf", "ofd", "text", "sqlite"})
 
 # 单字键（如姓氏）在正文里合法出现的概率太高，比对只会制造误报。
 _MIN_KEY_LEN = 2
@@ -307,6 +308,38 @@ def _read_text(path: str) -> str:
     return raw.decode("utf-8", errors="ignore")
 
 
+def _read_sqlite(path: str) -> str:
+    """sqlite 产物文本抽取（J-0323）：全表全部文本/数值单元格拼接。
+
+    只读连接（mode=ro）不触碰产物；BLOB/None 跳过，数值转字符串
+    （手机号可能以整数存储）。空库返回空串 → 走 no_text_layer 口径。
+    """
+    import sqlite3
+    from urllib.parse import quote
+
+    uri = "file:" + quote(path.replace("\\", "/")) + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+        parts: list[str] = []
+        for (tname,) in cur.fetchall():
+            q = '"' + tname.replace('"', '""') + '"'
+            cur.execute(f"SELECT * FROM {q}")
+            for row in cur.fetchall():
+                for v in row:
+                    if isinstance(v, str):
+                        parts.append(v)
+                    elif isinstance(v, (int, float)):
+                        parts.append(str(v))
+        return "\n".join(parts)
+    finally:
+        conn.close()
+
+
 def extract_output_text(path: str, kind: str) -> str:
     """按格式抽取产物文本；不支持的格式直接抛 OutputAuditError。"""
     if kind == "pdf":
@@ -315,6 +348,8 @@ def extract_output_text(path: str, kind: str) -> str:
         return _read_zip_xml(path)
     if kind == "text":
         return _read_text(path)
+    if kind == "sqlite":
+        return _read_sqlite(path)
     raise OutputAuditError(f"不支持自检的格式：{kind}")
 
 
