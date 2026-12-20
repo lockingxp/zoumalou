@@ -409,7 +409,12 @@ _ORG_PROSE_MARKS = (
     # ADDRESS 长串（函询为公文动词）；「全资子公司/控股子公司」单独成
     # ORG（完整机构名须含公司字号，全资/控股是关系描述词）；「近期我
     # 公司」（近期为时间副词）
-    " 函询 全资 控股 参股 近期 质押"
+    " 函询 质押"
+    # r967 审计 P1 实证（网络语料食品/银行/能源行业 11 家真机构残留）：
+    # 「全资/控股/参股/近期」原先任意位置拒——但「湖南盐津铺子控股」「大河
+    # 控股」类真机构名的 core 中尾段含「控股」（集团控股结构），整词
+    # search 误杀全称漏脱。改入 _ORG_PROSE_HEAD_RE：只在 core **开头**
+    # 才拒（「控股子公司」core=控股 打头），中尾段是合法机构名成分。
     # r963 审计 P1/P2（财经/政采/执法语料 ORG lazy 左滑吞叙述语，映射表
     # 27 条脏键实证）：「同时本次发行数量不超过本次发行前公司」「最近12
     # 个月截至目前公司」「获得中国证券监督管理委员会」「债项目和收购万丰
@@ -420,8 +425,14 @@ _ORG_PROSE_MARKS = (
     # 蓬莱区…快递超市」「终结报告01农药捷欧百货」（.doc 文件名路）。
     # 逐词预检 jieba「词+机构后缀」零高频冲突；「产品」单独加会误杀
     # 「XX产品质量检验中心」类真机构，改收「产品研发」精准串。
-    " 同时 本次 超过 最近 目前 获得 收购 深耕 定位 知名 高端"
-    " 中端 各地 母公司 资产负债 同意 保荐 高峰 终结 左右 点半 产品研发"
+    # r967：「保荐」改「同意保荐」——「第一创业证券承销保荐」类业务名
+    # 成分含保荐（承销保荐是证券公司法定业务名），整词误杀真机构。
+    " 同时 本次 超过 最近 目前 获得 取得 通过 收购 深耕 定位 知名 高端"
+    # r967 审计 P0 实证（独立董事制度全文 84 处误脱）：「独立董事辞职
+    # 导致公司」类治理叙述 lazy 键——「辞职/规定」治理叙述动词，机构名
+    # 零冲突，切点后尾段验不过即整拒（独立董事等术语保留）。
+    " 辞职 规定"
+    " 中端 各地 母公司 资产负债 同意保荐 高峰 终结 左右 点半 产品研发"
     # r964 审计 P2（线缆年报映射表实证）：表格串行垃圾键「公司联系方式
     # 公司」（公司+表头+公司跨列卷入）经 r015 子串召回把正文全部
     # 「联系方式」换成地名串；「董事会战略委员会」键把「董事会秘书」
@@ -434,6 +445,11 @@ _ORG_PROSE_MARKS = (
     " 上午 下午 中午 傍晚 凌晨 半夜"
 )
 _ORG_PROSE_MARK_RE = re.compile("|".join(_ORG_PROSE_MARKS.split()))
+
+# r967：关系/时间描述词——只在 core **开头**才拒（「控股子公司」「全资
+# 子公司」类无字号关系描述打头成键；中尾段「湖南盐津铺子控股」是合法
+# 集团控股结构放行）。与 _ORG_PROSE_MARK_RE（任意位置）分表。
+_ORG_PROSE_HEAD_RE = re.compile(r"(?:全资|控股|参股|近期)")
 
 # r956：行业词白名单——真机构名正常成分（「综合行政执法局」类），命中
 # hf 冻结词时豁免。只收机构名高频行业/职能词。
@@ -485,6 +501,10 @@ def _org_key_hygiene_bad(name: str) -> bool:
     #   放行（「综合行政执法局」类真机构不伤）。
     if _ORG_PROSE_MARK_RE.search(core):
         return True
+    # r967：关系/时间描述词只在 core 开头才拒（中尾段「XX控股」合法，
+    # 见 _ORG_PROSE_HEAD_RE 注）。
+    if _ORG_PROSE_HEAD_RE.match(core):
+        return True
     # r956 实测：hf 滑窗二层判据撤除——「青岛啤酒/海霞化肥/皮肤管理」
     # 类真机构中段高频词误杀面过大（r008/r015/r469 十二项回归），
     # 纯名词性叙述长串（无叙述动词）记档下轮用小禁词表精准补。
@@ -508,11 +528,11 @@ _ORG_HYGIENE_NOISE_MULTI_RE = re.compile(
     # 公司」「家关联公司」「诉讼费退款退到客户银行」「就诊医院」「分11笔把
     # 公司」「序号2银行」。机构名不含这些动词/量词/序号词素，salvage 切点
     # 取尾段（尾段验不过即拒绝）。
-    r"|报送|要交|家关联|缺少|没走|边套|退到|就诊|并按|前向"
+    r"|报送|要交|家关联|缺少|没走|边套|退到|就诊|并按|前向|除对"
     r"|分\d+笔|序号\d+"
 )
 _ORG_HYGIENE_NOISE_SINGLE_RE = re.compile(
-    r"[与由系和及或把被将为到从向于以则即这那在]"
+    r"[与由系和及或把被将为到从向于以则即这那在除]"
 )
 
 
@@ -525,13 +545,41 @@ def _hygiene_clean_tail(tail: str) -> bool:
         return False
     core = tail[:_m.start()]
     core = _ORG_INNER_LTD_RE.sub("", core)
-    if len(core) < 4:
+    # r967：4→3——「酒鬼酒」3 字字号真机构（品牌名字号），4 字门槛漏放
+    if len(core) < 3:
         return False
-    return not any(ch in _ORG_CORE_TAIL_JUNK for ch in core)
+    if any(ch in _ORG_CORE_TAIL_JUNK for ch in core):
+        return False
+    # r967：tail 的 core 含 PROSE 叙述词或停用表整词即拒——「上述会议
+    # 资料公司」切「上述」后 tail=「会议资料公司」，core=「会议资料」
+    # 是公文高频词非机构字号，放行会把叙述尾段注册成机构键（r956
+    # 测试回归实证）。
+    if _ORG_PROSE_MARK_RE.search(core):
+        return False
+    from .rules_patterns import _ORG_COMMON_WORD_BLOCK
+    if core in _ORG_COMMON_WORD_BLOCK:
+        return False
+    # r967：core 尾字方位词（「发行前」「成立后」类叙述结构）非字号，
+    # 「同时本次发行数量不超过本次发行前公司」切「本次」后 tail core=
+    # 「发行前」属此族。
+    if core[-1] in "前后内外上下中":
+        return False
+    return True
 
 
 def _org_strip_hygiene_noise(name: str) -> Optional[str]:
-    """r470：hygiene 拒绝前的 salvage，返回干净尾段或 None（详见上方注）。"""
+    """r470：hygiene 拒绝前的 salvage，返回干净尾段或 None（详见上方注）。
+
+    r967：PROSE 叙述词前置为切点——「元收购兰州沃稼科技有限公司」「公司
+    已取得山东航空集团有限公司」「本次股东会的网络投票通过中国证券登记
+    结算有限责任公司」类脏长键，core 含 PROSE 词被拒后原 salvage 无切点
+    整段拒绝（真机构名一并漏脱）。PROSE 词真机构名零冲突（r963 逐词预检），
+    切到词后的干净尾段与 MULTI/SINGLE 同语义。
+    """
+    for m in _ORG_PROSE_MARK_RE.finditer(name):
+        tail = name[m.end():]
+        if _hygiene_clean_tail(tail):
+            return tail
     for m in _ORG_HYGIENE_NOISE_MULTI_RE.finditer(name):
         tail = name[m.end():]
         if _hygiene_clean_tail(tail):

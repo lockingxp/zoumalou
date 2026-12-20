@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import logging
-import sys
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -56,7 +55,8 @@ def _run_timeout(fn, *args, default, **kwargs):
 # --- flags 与简单 API：优先引擎本体（regex 与 re 的常量语义一致） ---
 
 IGNORECASE = _engine.IGNORECASE
-I = _engine.I
+# re.I 标准别名，保持兼容透传
+I = _engine.I  # noqa: E741
 MULTILINE = _engine.MULTILINE
 M = _engine.M
 DOTALL = _engine.DOTALL
