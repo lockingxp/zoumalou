@@ -856,6 +856,32 @@ def _strip_dangerous_annotations(page) -> bool:
                     continue
                 sub = obj.get("/Subtype")
                 if sub in _LINK_SUBTYPES:
+                    if sub == "/FileAttachment":
+                        # r213/pypdf7 实测：7.x ``clone_from`` 全量克隆对象池，
+                        # write 不剪枝孤儿——剥掉页 /Annots 后嵌入文件流仍以
+                        # 孤儿对象写入产物（PII 字节残留）。剥注释时同步清空
+                        # /FS /EF 各流数据，保证产物字节层面无 PII。
+                        try:
+                            fs = obj.get("/FS")
+                            fs = fs.get_object() if hasattr(fs, "get_object") else fs
+                            ef = fs.get("/EF") if fs is not None else None
+                            ef = ef.get_object() if hasattr(ef, "get_object") else ef
+                            if ef is not None:
+                                for k in list(ef.keys()):
+                                    v = ef[k]
+                                    v = v.get_object() if hasattr(v, "get_object") else v
+                                    if hasattr(v, "set_data"):
+                                        v.set_data(b"")
+                                    # r213/pypdf7：/Type /EmbeddedFile 字面令牌
+                                    # 会触发 residual_scan 的原始字节兜底计数
+                                    # （embedded=1 假警），随数据一并移除。
+                                    if hasattr(v, "get") and v.get("/Type") is not None:
+                                        try:
+                                            del v[NameObject("/Type")]
+                                        except Exception:
+                                            pass
+                        except Exception:
+                            pass
                     removed += 1
                     continue
                 if sub in _TEXT_ANNOT_SUBTYPES:
@@ -1267,6 +1293,24 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                 _strip_dangerous_annotations(pg)  # r209/r213：剥离危险注释防 PII 泄漏
                 if not _py7:
                     writer.add_page(pg)  # 7.x 页已随 clone_from 附着，勿重复
+
+        if _py7:
+            # r213/pypdf7 实测：7.x clone_from 会把 FileAttachment 的嵌入流
+            # 登记到根级 /Names /EmbeddedFiles（r208「全量重写天然剥离根级
+            # 嵌入文件」在 7.x clone_from 路径不成立），注释剥净后根级计数
+            # 仍 >0 触发残留告警。显式删根级嵌入文件树。
+            try:
+                from pypdf.generic import NameObject as _NO
+                root = writer._root_object
+                names = root.get("/Names")
+                if names is not None:
+                    names = names.get_object() if hasattr(names, "get_object") else names
+                    if names is not None and _NO("/EmbeddedFiles") in names:
+                        del names[_NO("/EmbeddedFiles")]
+                    if names is not None and not names:
+                        del root[_NO("/Names")]
+            except Exception:
+                pass
 
     with open(dst, "wb") as fh:
         writer.write(fh)

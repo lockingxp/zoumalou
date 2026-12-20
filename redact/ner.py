@@ -19,7 +19,7 @@ NER 主要用于兜住「无结构的中文人名、合作社名、村镇地址�
 from __future__ import annotations
 
 import os
-import re
+from . import rx as re  # J995（J-0359）：正则超时防护代理（regex 引擎+60s timeout）
 import threading
 import warnings
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -113,11 +113,47 @@ class DictionaryNER:
         return res
 
     # ---- 机构
+    def _xl_org_ends(self, folded: str) -> set:
+        """J965（J-0347）：去换行视图上「整串 _post_org 拒绝」的跨行匹配终点集。
+
+        仅收救济句式/裸泛称家族（整串不是机构，行首碎片必为伪键）；
+        整串被 docword/部委/公开机构等内容守卫拒绝时行首碎片可能是合法
+        机构尾段，不让位（与 rules.py ORG 主路径同口径）。
+        """
+        from .rules import _post_org
+        from .textnorm import strip_separators
+        chars, pos = [], []
+        for i, ch in enumerate(folded):
+            if ch in "\r\n":
+                continue
+            chars.append(ch)
+            pos.append(i)
+        norm = "".join(chars)
+        ends = set()
+        for m in self._org_re.finditer(norm):
+            s0, e0 = m.span()
+            s, e = pos[s0], pos[e0 - 1] + 1
+            if "\n" not in folded[s:e]:
+                continue
+            if _post_org(strip_separators(folded[s:e])) is None:
+                ends.add(e)
+        return ends
+
     def _orgs(self, folded: str) -> List[Tuple[str, int, int, float]]:
         from .rules import _apply_post, _post_org
         import re as _re
         res = []
+        # J965（J-0347）：跨行孤 fragment 守卫（与 rules.py ORG 主路径同
+        # 口径）——「并依⏎法申请人民法院」的行首「法申请人民法院」是跨行
+        # 整串的后缀碎片，独立注册会产出 0.70 伪机构键污染映射表。惰性建
+        # 去换行视图：非行首命中零额外开销。
+        _xl_ends = None
         for m in self._org_re.finditer(folded):
+            if m.start() > 0 and folded[m.start() - 1] == "\n":
+                if _xl_ends is None and "\n" in folded:
+                    _xl_ends = self._xl_org_ends(folded)
+                if _xl_ends and m.end() in _xl_ends:
+                    continue
             r = _apply_post(m.group(0), m, _post_org, 4)
             if r is None:
                 continue
