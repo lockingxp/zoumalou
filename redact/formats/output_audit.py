@@ -318,7 +318,12 @@ def _read_sqlite(path: str) -> str:
     from urllib.parse import quote
 
     uri = "file:" + quote(path.replace("\\", "/")) + "?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error as exc:
+        # 损坏/误路由文件：转 OutputAuditError 走 audit_output 的可见
+        # error 通道（sqlite3.Error 不在其捕获清单内，裸抛会掀翻调用方）。
+        raise OutputAuditError(f"sqlite 打开失败：{exc}") from exc
     try:
         cur = conn.cursor()
         cur.execute(
@@ -336,6 +341,8 @@ def _read_sqlite(path: str) -> str:
                     elif isinstance(v, (int, float)):
                         parts.append(str(v))
         return "\n".join(parts)
+    except sqlite3.Error as exc:
+        raise OutputAuditError(f"sqlite 读取失败：{exc}") from exc
     finally:
         conn.close()
 
