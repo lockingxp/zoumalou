@@ -199,6 +199,20 @@ class DictionaryNER:
 _SEG_LOOKBACK = 32
 
 
+def _drop_digit_addresses(spans: List[Tuple[str, int, int]],
+                          folded: str) -> List[Tuple[str, int, int]]:
+    """r953 审计：丢弃纯数字 ADDRESS 候选。
+
+    tagger 偶发把裸数字（「违法所得420元」的 420）标成 address，假名走
+    地名池产出「违法所得滨海城元」类错型替换。中文地址不可能全是数字——
+    规则路 _addr_re 需行政/街巷后缀天然无此问题，此处只挡 tagger 路。
+    """
+    return [
+        (t, s, e) for t, s, e in spans
+        if not (t == "ADDRESS" and folded[s:e].isdigit())
+    ]
+
+
 def _segments_outside(total: int,
                       exclude: Optional[Sequence[Tuple[int, int]]],
                       buffer: int = _SEG_LOOKBACK
@@ -757,5 +771,11 @@ class ZhPiiTagger:
                 (t, s, e) for t, s, e in spans
                 if not any(s < ee and e > ss for ss, ee in exclude)
             ]
+
+        # r953 审计：tagger 偶发把裸数字（「违法所得420元」的 420）标成
+        # address，假名走地名池产出「违法所得滨海城元」类错型替换——
+        # 中文地址不可能全是数字，纯数字 ADDRESS 一律丢弃（规则路
+        # _addr_re 需行政/街巷后缀，天然无此问题）。
+        spans = _drop_digit_addresses(spans, folded)
 
         return [(t, s, e, 1.0) for t, s, e in spans]

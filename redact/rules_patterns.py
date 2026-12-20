@@ -446,6 +446,10 @@ _LEAD_VERB = (
     "到收了是即将已经由被对向与及该本各某此其在从把给为称叫系谓说名姓人员者的"
     "送达接收查审调处作制据依按关于经因故并且而如若曾受获取使令命"
     "了者地"
+    # r954 审计 P2（网络批次法院公告实测）：「已作出(2025)皖0122民初9680号」
+    # 的「出」不在表内，左延展吞「出」成「出(2025)…」键，替换后「已作星」
+    # 断字。作出/出面/出函类公文中「出」紧贴案号括号，是前导动词尾字。
+    "出"
 )
 _LEAD_VERB_SET = frozenset(_LEAD_VERB)
 
@@ -453,7 +457,12 @@ RE_CASE_NO = re.compile(
     r"(?:案号[:：]?)?"                                   # 可选标签「案号：」——不进脱敏区
     + GX                                                 # 标签与年份间的任意分隔
     + r"("                                               # group 1：脱敏区从机关名/年份起
-    + r"(?:[（(][^（）()]{0,8}[）)])?"                   # 可选前置机关名，如（肥料）
+    + r"(?:[（(][^（）()、]{0,8}[）)])?"                  # 可选前置机关名，如（肥料）
+                                                          # r961 审计 P0：排除顿号——跨行补召时
+                                                          # 「（李勇、陈灿辉）〔2020〕16号」的人名
+                                                          # 列表括号被当前缀整段吞进 CASE_NO，
+                                                          # 内部人名不再被扫（顿号是人名列表特征，
+                                                          # 案件类型前缀如（肥料）永不含顿号）
     + GX                                                 # 与前段间的分隔
     + r"(?:[（(\[〔]\s*20\d{2}\s*[）)\]〕]"              # 年份 A：括号形态（2026 / 〔2026〕）
     + r"|第\s*20\d{2}\s*年)"                             # 年份 B（r83 gap3）：无括号「第2025年」——
@@ -689,6 +698,17 @@ _RE_DRUG_APPROVAL_NO = re.compile(
     r"(国药准字|国食健字|卫食准字|食药监准字)\s*([HZSB]\d{8})"
 )
 
+# r965 审计 P1（旅游年报实证）：「股票简称：*ST张股」——证券简称直接
+# 指向真实上市公司，同处股票代码与公司全称均已替换而简称残留，仍可
+# 关联。标签锚定（股票简称/证券简称）+ 值形态（*ST 前缀或 2~4 字中文
+# 简称，可带 A/B 后缀）；按 ORG 收治（机构假名保结构）。
+_RE_STOCK_ABBR = re.compile(
+    r"(?:股票简称|证券简称)\s*[:：]?\s*("
+    r"\*?ST[一-龥A-Za-z0-9]{1,4}"
+    r"|[一-龥]{2,4}[AB]?"
+    r")(?![一-龥])"
+)
+
 # --- 案号前缀左延展辅助 ---
 # 案号本体形如「烟农肥料交〔2026〕2号」「烟蓬农（肥料）罚告〔2026〕5号」：
 # 年份括号之前还有机关代字 + 案件类型，且类型中可能夹带括号（如「（肥料）」）。
@@ -718,6 +738,28 @@ def _match_open_paren(folded: str, close_idx: int) -> int:
                 return i
         i -= 1
     return -1
+
+
+_RE_CASE_PAREN_PREFIX = re.compile(r"[（(]([^（）()、]{0,8})[）)]")
+_RE_CASE_YEAR_START = re.compile(r"[（(\[〔]\s*20\d{2}")
+
+
+def _trim_case_person_prefix(m) -> int | None:
+    """r962 审计 P0：CASE_NO 前缀括号含人名时返回年份起点裁剪位。
+
+    「中国证监会行政处罚决定书（古志鹏）〔2023〕39号」的可选前缀括号
+    吃进「（古志鹏）」→ 整段成 CASE_NO 0.8 → 内部人名不再被扫（R961
+    「（李勇、陈灿辉）」同型、顿号排除后单名仍命中）。前缀内是人名
+    （姓+名尾判据）即非案件类型词，裁到年份起点让人名由 PERSON 路收治；
+    （肥料）类案件类型词不是人名不受影响。
+    """
+    g0 = m.group(0)
+    pm = _RE_CASE_PAREN_PREFIX.match(g0)
+    if pm and is_plausible_person_name(pm.group(1)):
+        ym = _RE_CASE_YEAR_START.search(g0)
+        if ym:
+            return m.start(1) + ym.start()
+    return None
 
 
 def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
@@ -763,11 +805,11 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
                 break
             if any(c in inner for c in "。！？；，、："):
                 break
-            # J965（J-0348）：括注内是人名（文书标题括注「（古志鹏）」）
-            # 时停止跨越——人名括注是标题成分不是机关代字，跨过去会把
-            # 整个标题行卷进案号脱敏区（rebuild 只伪名化机关前缀与序号，
-            # 括注内人名明文保留）。「（肥料）」类机关代字括注不受影响。
-            if is_plausible_person_name(inner[1:-1]):
+            # J965（J-0348）+ 对方 r962 审计 P0（J1004 合并取对方稳健版）：
+            # 括注内是人名时停止跨越——人名括注是标题成分不是机关代字，
+            # 跨过去会把整个标题行卷进案号脱敏区；strip 版兼容空白与
+            # 混用括号。「（肥料）」类机关代字括注不受影响。
+            if is_plausible_person_name(inner.strip("（）()")):
                 break
             run += ls - op
             ls = op
@@ -995,14 +1037,17 @@ _ORG_EN_STOP = frozenset({
     "This", "That", "These", "Those", "It", "Its", "He", "She", "They",
     "We", "I", "You", "My", "Our", "Your", "Their", "His", "Her",
     "All", "Any", "Some", "No", "Not", "Now", "Then", "There", "Here",
+    # r957 审计 P1：国家/地区名——「HttpClient When China Pays」的
+    # China 单独成 ORG 候选（tagger 标 ORG 过 hygiene）；国家名非机构
+    "China", "Chinese", "America", "American", "England", "English",
+    "France", "French", "Germany", "German", "Japan", "Japanese",
+    "Korea", "Korean", "India", "Indian", "Russia", "Russian",
+    "Asia", "Europe", "Africa", "America", "Global", "International",
+    "National", "State", "Federal", "Central",
 })
 RE_ORG_EN = re.compile(
     r"(?<![A-Za-z.&])"
-    # r956 审计（ReDoS 探针实锤 742.8ms，O(n^2)~O(n^3)）：词内字符类
-    # possessive 化（++）——字符类不含空格/逗号，贪婪吃满后回溯产生的
-    # 子串候选必失败于后续 [ ]+/逗号需求，possessive 语义等价且消除
-    # O(n^2) 回溯（J950 ReDoS 审计同款方法论）。
-    r"(?P<name>[A-Z][A-Za-z&'\-]++(?:[ ]+[A-Z][A-Za-z&'\-]++){0,3})"
+    r"(?P<name>[A-Z][A-Za-z&'\-]+(?:[ ]+[A-Z][A-Za-z&'\-]+){0,3})"
     r"(?:,)?[ ]+"
     r"(?P<suffix>" + _ORG_EN_SUFFIX_RE + r")\.?"
     r"(?![A-Za-z])"
@@ -1078,6 +1123,12 @@ _ENTITY_PREFIX_NOISE_RE = re.compile(
     # 银行」「就诊医院」。机构名不含这些动词/量词/序号词素，命中即拒。
     r"|并按|前向|要交|缺少|没走|边套|家关联|退到|就诊"
     r"|序号\d|\d+笔把|外的"
+    # r965 审计 P2（农资案卷映射表实证）：「是否江西新瑞丰生化股份
+    # 有限公司」——「是否」的否字被 ORG lazy 左滑吞进键首，假名成
+    # 地名串。否为虚词字素、真机构名不含，命中即 salvage 切到其终点。
+    # 「到」同（电视台后缀新召回后「能否到山东教育电视台」类吞介词）。
+    r"|否"
+    r"|到"
     r")"
 )
 
@@ -1088,13 +1139,24 @@ _ENTITY_PREFIX_NOISE_RE = re.compile(
 # 全部为非实体词素，真机构名/地址不含这些子串。
 _ORG_NOISE_HARD_RE = re.compile(
     r"判决确定的|执行人|名下(?:所有)?位于|名下所有的"
-    r"|称在|销售给|了进口商|上缴至|20\d{2}年"
+    r"|称在|销售给|了进口商|上缴至"
     # r470 合并后修复：日期必须整段 swallow——只切到「2025年」会把
     # 后面的「10月22日」留在尾段，_trim_leading_org 剥完后 ORG 主循环
     # 的非重叠扫描把「10月22」当机构键输出（金案卷 e2e 实测
     # 「2025年10月22日」→「2025年星海鹤鸣川日」，日期被毁）。
     # 整日期（含月日）作为单一噪声片，切点在「日」后，不留数字残渣。
-    r"(?:[0-9]{1,2}月[0-9]{1,2}日)?"
+    # 注意：月日可选组必须与 20\d{2}年 同分支（r965 教训：新增否/到
+    # 分支插在两者之间，把日期组拼到了「到」分支上、年片失去日期尾，
+    # r470 日期吞并回归）。
+    r"|20\d{2}年(?:[0-9]{1,2}月[0-9]{1,2}日)?"
+    # r965 审计 P2（农资案卷映射表实证）：「否江西新瑞丰生化股份有限
+    # 公司」——「是否」的否字被 ORG lazy 左滑吞进键首，假名成地名串。
+    # 否为虚词字素，真机构名不含「否」，salvage 切点取其终点。
+    r"|否"
+    # r965 审计 P1（电视台后缀新召回实测）：「能否到山东教育电视台」
+    # 的介词「到」被地址前缀滑行吞进——到为虚词字素，真机构名不含，
+    # salvage 切点取其终点（与触发正则的 否/到 配对）。
+    r"|到"
 )
 
 
@@ -1301,6 +1363,7 @@ __all__ = [
     "_match_open_paren",
     "_extend_case_prefix",
     "_case_trim_head_bracket",
+    "_trim_case_person_prefix",
     "RE_DATE",
     "RE_DATE_EN",
     "RE_DATE_RANGE",
@@ -1348,4 +1411,5 @@ __all__ = [
     "_RE_RECORD_NO",
     "_RE_LICENSE_NO",
     "_RE_DRUG_APPROVAL_NO",
+    "_RE_STOCK_ABBR",
 ]

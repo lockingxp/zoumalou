@@ -23,6 +23,7 @@ from .rules import (G, GIVEN_TAIL, GX, PLACEHOLDER, RE_PERSON, RuleHit,
 # import 时尚未执行到，循环 import 风险）——rules_person 无 rules_role 依赖。
 from .rules_person import (
     _DIGIT_TAIL_COMPOUND,
+    _HF_NAME_OK_WORDS,
     _FOREIGN_PERSON_NAMES_FROZEN,
     _FOREIGN_PLACE_NAMES_FROZEN,
     _FOREIGN_PERSON_NAMES_EN_FROZEN,
@@ -30,6 +31,8 @@ from .rules_person import (
     _FOREIGN_PERSON_NAMES_EN_NOSPACE,
     _FOREIGN_PLACE_NAMES_EN_NOSPACE,
     _CITY_NAME_PREFIXES,
+    _HF_DICT_WORDS,
+    _VERB_FUNC_TAILS,
 )  # noqa: E402
 
 
@@ -48,11 +51,31 @@ _ROLE_ANCHOR_RE = re.compile(
     r"|受送达人|被询问人|被调查人|直接责任人|法定代表人|案件名称|原告人|上诉人|被告人"
     r"|申诉人|自诉人|起诉人|第三人|被害人|嫌疑人|受委托人|询问人|记录人|申请人"
     r"|经营者|员工|证人|当事人|姓名|原告|被告|代理人|委托人|负责人"
+    # r955 审计 P1（执行裁定/法院公告语料实测）：「申请执行人刘雯申请
+    # 追加章焕为被执行人」——申请执行人不在标签表，两字真名整名残留
+    # （同卷被告 X某 已换）。申请复议人/原审被告人/原审原告人同型补入。
+    r"|申请执行人|申请复议人|复议申请人|原审被告人|原审原告人|原审第三人"
     # r019 审计 F001：「相对人名称:」字段标签（行政处罚相对人）——
     # 「祖丙路」类罕见姓+白名单外名字整名残留，锚定路原标签表没覆盖。
     # r021 审计 P0：「被举报人/被处罚人」字段标签（执法/处罚文书高频）
     # ——白录章/冀艳类整名残留（r021 F001/F006）。
-    r"|相对人名称|相对人|当事人姓名|被举报人|被处罚人)"
+    # r956 审计 P0：「法规科：袁洪涛；种植业科：姜述威」——科室名后
+    # 2-3 字人名（姜述威：中字述∉名尾表、2 字回退也拒）整名残留，
+    # 同句袁洪涛（tagger 已识别）已换——一换一不换。科室标签通用形态
+    # 「XX科：」，FP 面由姓氏位+禁用字+hf 守卫拦截（「价格科：300」
+    # 数字被汉字守卫挡、「什么科：感冒」感∉姓拒）。
+    r"|相对人名称|相对人|当事人姓名|被举报人|被处罚人|[一-鿿]{1,3}科"
+    # r960 审计 P1（中标公告评审专家名单）：「评审专家张树旺」「评标专家
+    # 肖玮」类名单行——旺/玮类名尾字不在白名单，主路整名残留（同名单
+    # 另 3 人已换）。专家是强字段锚，锚定 relax 召回（树字因杨树 PRODUCT
+    # 冲突不入 GIVEN_TAIL，由本锚承接）。
+    r"|评审专家|评标专家|谈判专家|磋商专家"
+    # r964 审计 P1（政采公告 7 例联系人残留）：「项目联系人：朱津津」
+    # 「联系人：王驰」类字段——负责人锚已生效（「项目负责人：朱津津」
+    # 可召回）而「联系人」不在锚表，同字段一换一不换。联系人是强字段
+    # 锚（政采/公告语料固定栏目），FP 面由锚定校验拦截（「财务部/办公
+    # 室」类非人名值被尾字守卫拒）。
+    r"|联系人)"
     # 分隔符仅认字段符（冒号/竖线/空白）与「数字+字段符」（当事人2：张三）；
     # 逗号/顿号是子句边界不是字段边界——「项目负责人，费尽心机」类若容忍
     # 逗号会把后续子句头切成人名（neg_fuzz 实测 FP）。姓名/案件名称是
@@ -112,8 +135,25 @@ def _role_anchored_name_ok(name: str, relax: bool = False) -> bool:
         # 「三元店」（一∉姓）等金额语境由姓位判据拦截。
         if middle - {"为", "元"}:
             return False
-    # 2 字候选仍守尾字白名单
-    if len(name) == 2 and name[-1] not in GIVEN_TAIL and name not in _GIVEN_WORDS_2_SET:
+    # 2 字候选仍守尾字白名单；r955 审计 P1（法院公告/执行裁定语料实测）：
+    # 强字段锚（relax）下放宽——「当事人：罗铭」「申请执行人刘雯」「第三
+    # 人章焕」类两字真名尾字（铭/琼/雯/焕）不在 GIVEN_TAIL，整名漏识
+    # （同卷「原告罗某」已换、当事人真名不换，一换一不换）。守卫保持：
+    # 姓氏位 + 禁用字 + 停用词 + 常用词全部照常，仅尾字白名单在强锚下
+    # 放开（锚点语义本身已保证人名，neg_fuzz 的 FP 面由禁用字/常用词
+    # 门槛拦截——「马到/王与」类尾字禁用照拒）。
+    if len(name) == 2 and not relax \
+            and name[-1] not in GIVEN_TAIL and name not in _GIVEN_WORDS_2_SET:
+        return False
+    # r955：高频词典词守卫（「见证人全程在场」的全程——锚定 relax 放开
+    # 尾字白名单后，兼词候选须挡回；「罗铭」类真名不在词表不受影响）。
+    if name in _HF_DICT_WORDS and name not in _HF_NAME_OK_WORDS:
+        return False
+    # r955 审计 P2：动词/虚词尾字拒绝（与主路 3 字放行分支的
+    # _VERB_FUNC_TAILS 同款）——「第三人罗铭述称」的锚定 3 字「罗铭述」
+    # 吞动词首字（述∉词表不成右跨界），拒绝后退档 2 字真名「罗铭」。
+    # 真名以这些字收尾概率趋近于零，误拒方向安全。
+    if len(name) == 3 and name[-1] in _VERB_FUNC_TAILS:
         return False
     if name[0] not in SURNAMES and name[:2] not in COMPOUND_SURNAMES:
         if not (relax and name[0] in _RARE_SURNAMES):
@@ -402,8 +442,30 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
         # 跨界误切守卫：候选首字与前一个字恰构成常用词（如「支付功能」里的
         # 「付功」——付∈姓氏、功∈名字尾字），说明切分边界落在词内，
         # 该位置不是人名起点。与 COMMON_WORDS 的头 2 字守卫同思路，只是
-        # 词界在候选左侧一个字。
-        if i > 0 and masked[i - 1] + masked[i] in _common_words_active():
+        # 词界在候选左侧一个字。r955：高频词典词并入（「会计总计」的计总、
+        # 「现金后」的金后——界词不在 838 常用词表内）。
+        _left_bi = masked[i - 1] + masked[i] if i > 0 else ""
+        if _left_bi and (_left_bi in _common_words_active()
+                         or _left_bi in _HF_DICT_WORDS):
+            i += 1
+            continue
+        # r955 审计 P2（上市公司章程/议事规则语料实测）：跨词切片守卫——
+        # 「出席股东大会」的「席股东」（出席|股东）、「不应延期」的「应延
+        # 期」（不应|延期）：姓氏字+后二字恰成高频词典词，是跨词切片不是
+        # 人名，整段跳过该起点。真人名召回由 tagger/锚定路兜底（实测
+        # tagger 对「王建国」0.8/1.0 稳定；「建国」高频词不伤锚定路）。
+        # r955 补：常用词表并入检查（「和中国的」中国∈常用词不在 hf 表）。
+        _mid_bi = masked[i + 1:i + 3]
+        if _mid_bi and _mid_bi not in _HF_NAME_OK_WORDS \
+                and (_mid_bi in _HF_DICT_WORDS
+                     or _mid_bi in _common_words_active()):
+            i += 1
+            continue
+        # r955 补：首二字即高频词（「查阅前条」的查阅|前）——3 字候选为
+        # 词+尾字跨词切片，整段跳过（2 字候选由 is_plausible 高频词守卫
+        # 另行拒绝；「东方」类复姓兼词由 tagger 兜底）。
+        if masked[i:i + 2] in _HF_DICT_WORDS \
+                and masked[i:i + 2] not in _HF_NAME_OK_WORDS:
             i += 1
             continue
         matched = False
@@ -438,8 +500,11 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
             # 的「达成」、「货车沿建设路」里的「建设」），说明右边界切在词内——
             # 退一档取短（「李娜」）才是真边界。真名末字恰与下字成词的情况
             # （「王阳明知…」）罕见，且退档后仍脱敏（过脱敏方向安全）。
-            if i + length < n and name[-1] + masked[i + length] in _common_words_active():
-                continue
+            # r955：高频词典词并入（「章程细则」的细则、「董事行为」的行为）。
+            if i + length < n:
+                _right_bi = name[-1] + masked[i + length]
+                if _right_bi in _common_words_active() or _right_bi in _HF_DICT_WORDS:
+                    continue
             # r307 / Z-0040：地址片段误切人名守卫。
             # 「…路五号」「忠孝東路五段100號」里的「路五」会被当成
             # 「路∈姓氏 + 五∈名字尾字」误切成人名。判据：候选右邻是地址

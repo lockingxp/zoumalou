@@ -213,11 +213,20 @@ _NICK_GIVEN = "凯杰燕宇葵琳东强伟敏静丽红娟磊洋勇超飞鑫波�
 _NICK_BASE_CLS = "[" + "".join(sorted(set("".join(SURNAMES) + _NICK_GIVEN))) + "]"
 _NICK_TITLE = (
     r"(?:总(?!结|计|共|体|额|量|部|行|监|裁|经理|公司)"
-    r"|姐|哥|老板|先生|女士|小姐|行长|董(?!事长?秘)|工|律师|经理|医生"
+    r"|姐|哥|老板|先生|女士|小姐|行长|董(?!事)|工|律师|经理|医生"
     # r953：主任/总监——李主任/郭主任/吴总监类（姓字+称谓；「班主任」的
     # 「班」是姓字！停用词挡）；律/法官——周律/许律/方法官类（X+律 的
     # 「纪律」复词由停用词挡；X+法官 的「法」非姓字天然不命中）。
-    r"|主任|总监|律|法官)"
+    # r955 审计 P2：董 的负向断言收紧——原 董(?!(事长?秘)) 只挡「事秘/
+    # 事长秘」，「向董事会」「公司董事会」的「向董/司董」（姓字+董称谓
+    # 形态）仍命中（0.55）。董 作为称谓仅指「王董」类董事本人，后跟
+    # 「事」必是董事/董事会/董事长机构语，一律不命中。
+    r"|主任|总监|律|法官"
+    # r964 审计 P1（政采公告「联系方式：高助理」）：助理与先生/女士同类
+    # 是称谓——「高助理」姓字+称谓命中本路即人名（黄先生已换、高助理
+    # 残留，同字段一换一不换）。预检 jieba「姓字+助理」三字词零命中，
+    # 无复词 FP 面。
+    r"|助理)"
 )
 RE_NICKNAME = re.compile(
     # r953：删后断言 (?![：:])——「HR 小蒋:」类电话转写体说话人名被误杀
@@ -242,6 +251,14 @@ _NICK_STOPWORDS = frozenset({
     "小时", "小于", "小解", "小费",
     # 固定搭配（r944 fuzz 实证）
     "小康",
+    # r959 审计 P1（新闻语料）：「党工委书记盛秋平」的「党工」——党∈姓字
+    # +称谓「工」（工程师简称）命中昵称路 0.55，产物「党工委→周静」。
+    # 党工作真实昵称的概率趋近于零，机构语碎片入挡。
+    "党工",
+    # r964 审计 P2（报纸导航语料）：「全总」=中华全国总工会简称，全∈姓字
+    # +称谓「总」命中昵称路，产物「全总→金艳/褚宇」。全总作真实昵称
+    # （姓全者自称「全总」）概率趋近于零，机构简称入挡。
+    "全总",
     # r016 固有断言语料（陈年老荣——非人名 3 字不误脱）
     "老荣",
     # 地理/器物类
@@ -297,6 +314,19 @@ RE_RESPONSIBLE_CTX = re.compile(
     r"[\x00\s:：]*"
     r"([一-龥]{2,4})(?![一-龥])"
 )
+
+# r954 审计 P2：负责人/经营者类标签后可接证件与材料词（行文语态
+# 「经营者身份证照片」），不是人名栏。只收与真实人名无冲突的词。
+# r955 审计 P2（章程类语料实测）：「监事主持」「监事召集」类——标签
+# 「监事」后跟动词/公文词（0.92），一并入表。
+_RESPONSIBLE_VALUE_DENY = frozenset({
+    "身份证", "护照", "驾驶证", "行驶证", "许可证", "执照",
+    "号码", "照片", "证件", "信息", "电话", "住址", "地址",
+    "签字", "签章", "盖章", "意见", "姓名", "名称",
+    "主持", "召集", "出席", "列明", "载明", "明确", "切实",
+    "延期", "提名", "选举", "报告", "书面", "现金", "职务",
+    "人数", "组成", "通过", "批准", "审议", "披露",
+})
 
 # ---------------------------------------------------------------- 规则结果
 
@@ -516,6 +546,22 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
         for m in RE_BANK_CARD.finditer(folded):
             if luhn_ok(m.group(0)):
                 add("BANK_CARD", m, 0.95)
+                continue
+            # r952 折叠粘连回退：账号与后续金额（0.00 / 11,612,845.72）在
+            # 折叠文本粘连（折叠删空格），贪婪匹配出的 19 位串 Luhn 必败，
+            # finditer 非重叠扫描会跳过其内部 13~17 位真账号（r952 实测：
+            # 17 位农行专户整串漏识别=P0 残留）。仅当匹配串右侧紧跟金额
+            # 分隔符（. 或 ,）时逐级截短重试 Luhn，PASS 即收——校验标准
+            # 不放松，只修复「粘连导致整串跳过」。
+            s0, e0 = m.span()
+            if e0 < len(folded) and folded[e0] in ".,":
+                full = m.group(0)
+                for keep in range(len(full) - 1, 12, -1):
+                    frag = full[:keep]
+                    if luhn_ok(frag):
+                        hits.append(
+                            RuleHit("BANK_CARD", s0, s0 + keep, frag, 0.95))
+                        break
         # r70：空格/间隔号分组变体（OCR 扫描件）
         for m in RE_BANK_CARD_SP.finditer(folded):
             raw = _clean(m.group(0))
@@ -736,11 +782,13 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             if not (m.group(1) and m.group(1).strip()):
                 continue
             s, e = m.span(1)
-            # J965（J-0348）：头部括注是人名注记时剥出脱敏区——机关名槽
-            # 会把标题括注「（古志鹏）」当机关名吃进 group(1)，左延展再
-            # 把整行标题卷入，rebuild 只伪名化机关前缀与序号、括注内人
-            # 名明文保留。
+            # J965（J-0348）+ 对方 r962 审计 P0（J1004 合并双保留）：
+            # 头部人名括注先剥出脱敏区（J-0348），再裁到年份起点让人名
+            # 由 PERSON 路收治（对方 r962，跨行路径已同口径双应用）。
             s = _case_trim_head_bracket(folded, s)
+            _s2 = _trim_case_person_prefix(m)
+            if _s2 is not None:
+                s = _s2
             # 向左延展机构简称前缀（烟农肥料交 / 烟蓬农（肥料）罚告）：
             # 逐字守卫挡掉句首动词（避免「当事人收到…」整段吞入），
             # 且能成对跨过括号，使「（肥料）」这类夹在类型里的括号留在脱敏区内。
@@ -773,6 +821,10 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
                 if any(h.start < _e and h.end > _s for h in hits):
                     continue  # 与既有候选重叠，不重复登记
                 # r626：与主路径同口径收纳机关名前缀（跨行形态也一样）
+                # r962 审计 P0：跨行形态同口径裁人名前缀
+                _s2 = _trim_case_person_prefix(_m)
+                if _s2 is not None:
+                    _s = _s2
                 _ls = _extend_case_prefix(folded, _s)
                 hits.append(RuleHit("CASE_NO", _ls, _e, folded[_ls:_e], 0.80))
 
@@ -1073,6 +1125,14 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # 误脱）。「一/这/那/每/两/半/某+栋(楼)」是无限指楼栋。
             if re.search(r"[这那每一两半某]栋楼?$", name):
                 continue
+            # r954 审计 P1（能源行业审计报告实测）：地址锚「组」后缀把
+            # 会计术语卷成地址——「各资产组或者资产组组」「允价值占相关
+            # 资产组或者资产组组」整段进映射表（假名后术语全毁 + r015
+            # 切片扩散）。判据：命中含叙述虚词/连接词即在——真实地址
+            # （省市区县镇村组+道路门牌）不含这些字；「和平路」类含「和」
+            # 的真地址不收「和」，方向安全。
+            if _ADDR_PROSE_JUNK_RE.search(name):
+                continue
             # r006：法规固定搭配（县级以上人民政府等）不作为地址命中
             if legal_protected and _overlaps_any(s, e, legal_protected):
                 continue
@@ -1091,6 +1151,16 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             if is_public_org(name):
                 continue
             if _ADDR_ORG_TAIL_RE.search(name):
+                # r965 审计 P1：机构尾转换前先 salvage 前缀噪声——电视台类
+                # 后缀新召回后，「能否到山东教育电视台」的介词「到」被地址
+                # 前缀滑行吞进，转换成 ORG 会把「到」一并脱敏区。与主 ORG
+                # 路同守卫（_ENTITY_PREFIX_NOISE_RE 触发 + 切到噪声终点），
+                # 切后不足 4 字或仍含噪声则保持原样（不拒绝，防明文泄漏）。
+                if _ENTITY_PREFIX_NOISE_RE.search(name):
+                    _clean_org = _org_strip_prefix_noise(name)
+                    if _clean_org and len(_clean_org) >= 4:
+                        s = e - len(_clean_org)
+                        name = _clean_org
                 hits.append(RuleHit("ORG", s, e, name, 0.62))
                 continue
             hits.append(RuleHit("ADDRESS", s, e, name, 0.63))
@@ -1298,6 +1368,20 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             if nick in _common_words_active() or (
                     nick[0] in "老小晓阿" and nick[:2] in _common_words_active()):
                 continue
+            # r955 审计 P2（章程类语料实测）：左界守卫——「审计总计」的
+            # 「计总」（计∈姓+总称谓）、「提高工作效率」的「高工」（高+
+            # 工称谓）、「涂料施工」的「施工」：候选首字与前一字构成高频
+            # 词（审计/提高/施工本身）即跨词切片，不是称谓昵称。
+            if s > 0:
+                _left_bi = folded[s - 1] + nick[0]
+                if _left_bi not in _HF_NAME_OK_WORDS and (
+                        _left_bi in _HF_DICT_WORDS
+                        or _left_bi in _common_words_active()):
+                    continue
+            # r955 补：候选整体即高频词（「涂料工程施工」的「施工」——
+            # 施∈姓+工称谓，词首起点左界守卫够不到）。
+            if nick in _HF_DICT_WORDS and nick not in _HF_NAME_OK_WORDS:
+                continue
             score = 0.60 if nick[0] in "老小" else 0.55
             hits.append(RuleHit("PERSON", s, e, nick, score))
         # 括号全名联动：老李（李国栋）——括号内全名按高分登记
@@ -1334,7 +1418,36 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             # 守卫——「农业行政处罚机关负责人意见」把「意见」当人名
             # (0.92)，再经 known 路跨文传播污染标题「案件处理意见书」。
             # 与角色锚定路同款业务词守卫：真实短名不在词表，不受影响。
-            if name in _common_words_active() or name[:2] in _common_words_active():
+            if name in _common_words_active():
+                continue
+            # r960 审计 P0（食品企业名录「法定代表人：王国栋」整行残留，
+            # 同批惠增玉/解培金均正常）：头 2 字成词（王国∈common）整名
+            # 拒致真名漏检。标签上下文是强人名信号（r821 轻口径同源），
+            # 名部干净（国栋∉common/hf、双字均名尾字）时放行；原 FP 面
+            # 「安建设/宗整理」类名部成词仍拒（本路无 fuzz 裸词语境）。
+            if name[:2] in _common_words_active() and not (
+                    len(name) == 3 and name[1] in GIVEN_TAIL
+                    and name[2] in GIVEN_TAIL
+                    and name[1:] not in _common_words_active()
+                    and name[1:] not in _HF_DICT_WORDS):
+                continue
+            # r954 审计 P2（案卷实测）：行文语态「经营者身份证，姓名：…」
+            # 「经营者身份证照片打印件」——标签「经营者」后跟的是证件词
+            # 而非人名（0.92 高分入映射表后，known 路把全卷「身份证号码/
+            # 身份证照片」都换成同一假名，r954 实测 6 处）。标签后接证件
+            # /材料词 = 叙述语态，不是人名栏。
+            # r955：高频词典词并入同一守卫（「监事主持」「监事召集」类，
+            # 章程语料 replaced=1484/2477 的主力源之一）。
+            if name in _RESPONSIBLE_VALUE_DENY or name in _HF_DICT_WORDS:
+                continue
+            # r959 审计 P1：标签延伸机构词守卫——「监事会及董事」的标签
+            # 「监事」+值首字「会」拼成机构词「监事会」（r959 已入
+            # ORG_SUFFIXES），值是机构语延续而非人名栏。判据：标签+值首
+            # 字（或前两字）∈ ORG_SUFFIXES 即跳过（法定代表人+张 不在
+            # 后缀表不受影响）。
+            _lbl = folded[m.start():m.start(1)].strip("\x00 ：:")
+            if _lbl and ((_lbl + name[0]) in ORG_SUFFIXES
+                         or (_lbl + name[:2]) in ORG_SUFFIXES):
                 continue
             hits.append(RuleHit("PERSON", s, e, name, 0.92))
 
@@ -1727,6 +1840,13 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
         # 值部分（H37021948）收治，前缀「国药准字」保留（无个人信息）。
         for m in _RE_DRUG_APPROVAL_NO.finditer(folded):
             add("LICENSE_NO", m, 0.95, group=2)
+
+    # r965 审计 P1：证券简称（*ST张股类）——直接指向真实上市公司，同处
+    # 代码/全称已换而简称残留仍可关联。独立块（*ST张股无数字，放证件族
+    # has_digit 块内不触发）；按 ORG 收治（机构假名）。
+    if "ORG" in enabled:
+        for m in _RE_STOCK_ABBR.finditer(folded):
+            add("ORG", m, 0.85, group=1)
 
     # r006：PERSON 机构词素边界守卫——「白沙银」「齐鲁银」「商银行」
     # 「司目前」「简称海」类低置信人名命中实际是机构名/普通词被从中
