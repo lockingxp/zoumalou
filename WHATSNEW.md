@@ -5,6 +5,11 @@
 > 版本号规则：`1.0.<修订号>-<日期>`，修订号只增不减；个别修订号可能无功能条目
 > （属零改动轮，不在此罗列）。
 
+## v1.0.348-20261220（r999）
+
+- J-0362 pypdf 升版 7.4.2（依赖安全下限第三轮上调）：7.4.0/7.4.1 含 4 条 SEC 修复（EncodedStreamObject/articles 上限/ASCII85 内存/XObject 解码保留，DoS 类 CVSS 7.5），7.3.1 在修复面内；requirements>=7.4.2+frozen 7.4.2+dep_audit 下限上调+r259 断言同步；双兼容复验（j871 14/0 于 7.4.2 与 6.21.4 双绿、PDF 域 77/0/1）；全量 4741/3/18 零新增（339s）
+
+
 ## v1.0.347-20261220（r995）
 
 - J-0359 正则超时防护（ReDoS 运行时兜底）：新增 redact/rx.py 代理层——regex 引擎编译+全部扫描/替换调用自动 timeout=60s，超时跳过该 pattern 返回空结果不中断流程（Presidio 同款机制）；rules/rules_patterns/rules_postprocess/ner 四模块切换代理，调用点零改动；regex 缺失降级标准 re 功能等价；依赖三处登记（requirements/frozen/_pack_env）；风险扫描先行：164 条模块级正则×9 对抗形态零经典回溯炸弹（本轮价值=未来新增正则的自动闸门）；定点 22/0、快层 4257/2/8（44s）吞吐护栏 PASS、全量 4741/3/18（338s）零新增；blind3 ORG 24 与 J986 基线一致
