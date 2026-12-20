@@ -203,7 +203,7 @@ def read_pypdf_status() -> PypdfStatus:
     ok = vt >= PYPDF_MIN_VERSION
     if ok:
         note = (f"pypdf {ver}，已达安全下限 ≥{PYPDF_MIN_VERSION_STR}"
-                "（已含 6.14.0~6.21.4 间全部已知 SEC 修复）")
+                "（已含 6.x 全系与 7.0~7.3 已知 SEC 修复）")
     else:
         note = (f"pypdf {ver} 低于安全下限 ≥{PYPDF_MIN_VERSION_STR}，"
                 "存在已知 DoS 类 CVE，须升级")
