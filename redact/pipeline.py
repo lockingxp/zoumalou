@@ -323,6 +323,7 @@ def _attach_output_audit(grp: "BatchReport", mapping,
         res.audit_status = outcome.status
         res.audit_hits = outcome.hits
         res.audit_note = outcome.note
+        res.audit_basis = getattr(outcome, "basis", "")  # J1050
         attr = buckets.get(outcome.status, "audit_errors")
         setattr(grp, attr, getattr(grp, attr) + 1)
         if outcome.status in ("residual", "error"):
@@ -430,6 +431,7 @@ def _fix_pass_residuals(grp: "BatchReport", engine, mapping,
             res.audit_status = outcome.status
             res.audit_hits = outcome.hits
             res.audit_note = outcome.note
+            res.audit_basis = getattr(outcome, "basis", "")  # J1050
             grp.audit_residual -= 1
             attr = {"pass": "audit_pass", "residual": "audit_residual",
                     "suspect": "audit_suspect"}.get(outcome.status)
