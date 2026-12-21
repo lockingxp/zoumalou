@@ -799,6 +799,13 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
         # 残串（正是本守卫要防的形态）；检察院与法院同由 ORG 路收治。
         if ch == "院" and ls >= 2 and folded[ls - 2] in ("本", "法", "察"):
             break
+        # r972 审计 P2：「XX行政处罚决定书襄环（南）罚〔2026〕95号」的左
+        # 延展吞「行政处罚决定书」（决定书是文书标题成分、非机关代字），
+        # _case_no 切分把「行政」当地域段假名化（「滨海处罚决定书襄环…」），
+        # 真地域「襄环」反而保留。遇「书」且左侧构成「决定」即停，让案号
+        # 从机关代字起（「襄环（南）罚…」）；真机关代字不含「决定书」。
+        if ch == "书" and ls >= 3 and folded[ls - 3:ls - 1] == "决定":
+            break
         if ch in _PAREN_CLOSE:
             op = _match_open_paren(folded, ls - 1)
             if op < 0:
