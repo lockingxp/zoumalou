@@ -1162,6 +1162,11 @@ def _strip_dangerous_catalog(writer) -> None:
     （J1016 探针 _probe_j1016_pdfobj.py 实证）。本函数清理：
       * /OpenAction 整删（脱敏产物无合法打开动作场景，宁多杀）；
       * /Names 的 /JavaScript 子树整删（/Dests 等其他 Names 保留）；
+      * /Names 的 /EmbeddedFiles 子树整删（J1062/J-0382：嵌入附件是
+        独立于页面文本层的 PII 载体——/Filespec+/EF 携带完整附件内容
+        （源表格/数据附录），附件面板可直接提取；探针实证残留，且
+        ByteStringObject 的 hex 编码形态可躲过产物字节搜索，须按对象
+        图断引用。脱敏交付件不携带源文档附件，宁多杀）；
       * /AcroForm 整删（字段值+外观流均为 PII 载体；产物为脱敏交付件
         而非可填写表单；页级 /Widget 注释由 _strip_dangerous_annotations
         同步剥离，字段对象失去全部引用后不落盘）。
@@ -1182,6 +1187,8 @@ def _strip_dangerous_catalog(writer) -> None:
             names = names.get_object() if hasattr(names, "get_object") else names
             if "/JavaScript" in names:
                 del names["/JavaScript"]
+            if "/EmbeddedFiles" in names:
+                del names["/EmbeddedFiles"]
             if not names:
                 del root["/Names"]
     except Exception:
