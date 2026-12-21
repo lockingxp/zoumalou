@@ -508,6 +508,44 @@ def last_auto_info() -> dict:
     return dict(_LAST_AUTO_INFO)
 
 
+def _tagger_snapshot_dir() -> Optional[str]:
+    """定位 zh-pii-tagger-35m 模型快照目录；未找到返回 None。
+
+    J1017（J-0369）从 ZhPiiTagger.__init__ 抽出：GUI 档位可用性探测
+    （max_recall_available）与推理构造共用同一套布局解析，防两处分叉。
+    """
+    base = os.path.join(os.path.dirname(__file__), "..", "assets")
+    local = os.path.join(base, "ner_zh_pii")
+    if os.path.isfile(os.path.join(local, "model.int8.onnx")):
+        return local
+    snaps = os.path.join(
+        base, "ner_zh_pii_hf", "models--ickma2311--zh-pii-tagger-35m",
+        "snapshots")
+    if os.path.isdir(snaps):
+        for d in os.listdir(snaps):
+            full = os.path.join(snaps, d)
+            if os.path.isdir(full) and os.path.isfile(
+                    os.path.join(full, "model.int8.onnx")):
+                return full
+    return None
+
+
+def max_recall_available() -> bool:
+    """max_recall 档的 tagger 后端是否真可用（J-0369：GUI 档位如实标注）。
+
+    轻量探测（模型文件存在性 + onnxruntime/tokenizers 可导入），不构造
+    推理会话；探测失败按 False 呈现（运行期 get_ner 仍有降级告警兜底）。
+    """
+    if _tagger_snapshot_dir() is None:
+        return False
+    try:
+        import onnxruntime as ort  # noqa: F401
+        from tokenizers import Tokenizer  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def get_ner(mode: str = "auto", logger=None, model_dir: Optional[str] = None):
     """按模式返回 NER 实例（r332 重构后两级后端 + r150 新增 ONNX）。
 
@@ -640,23 +678,16 @@ class ZhPiiTagger:
         from tokenizers import Tokenizer
 
         if model_dir is None:
-            # 优先查桌面版布局（assets/ner_zh_pii/ 直接放模型文件）
-            _local = os.path.join(
-                os.path.dirname(__file__), "..", "assets", "ner_zh_pii",
-            )
-            if os.path.isfile(os.path.join(_local, "model.int8.onnx")):
-                model_dir = _local
-            else:
-                # 源码开发版布局（ner_zh_pii_hf/.../snapshots/）
-                model_dir = os.path.join(
-                    os.path.dirname(__file__), "..", "assets", "ner_zh_pii_hf",
-                    "models--ickma2311--zh-pii-tagger-35m", "snapshots",
-                )
+            # 优先查桌面版布局（assets/ner_zh_pii/ 直接放模型文件），
+            # 否则源码开发版布局（ner_zh_pii_hf/.../snapshots/）——
+            # J1017（J-0369）：布局解析抽到 _tagger_snapshot_dir 共用。
+            model_dir = _tagger_snapshot_dir()
         # 找 snapshot 目录（开发版）或直接用 model_dir（桌面版）
         snap = None
-        if os.path.isfile(os.path.join(model_dir, "model.int8.onnx")):
+        if model_dir and os.path.isfile(
+                os.path.join(model_dir, "model.int8.onnx")):
             snap = model_dir  # 桌面版：model_dir 直接是模型目录
-        else:
+        elif model_dir and os.path.isdir(model_dir):
             for d in os.listdir(os.path.join(model_dir)):
                 full = os.path.join(model_dir, d)
                 if os.path.isdir(full) and os.path.isfile(

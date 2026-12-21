@@ -464,14 +464,6 @@ def _org_key_hygiene_bad(name: str) -> bool:
     # r954：core 尾字虚词（紧贴后缀的叙述成分，见 _ORG_CORE_LAST_FN 注）
     if bool(core) and core[-1] in _ORG_CORE_LAST_FN:
         return True
-    # r966 审计 P0 防线⑤：core 是常用词/会计科目——「合同资产\n公司」
-    # 类表格串行垃圾键（列名「合同资产」+相邻「公司」跨行卷入，RE_ORG
-    # 后缀锚定成键）。core 在停用表即整段拒绝：非真机构，拒绝无泄漏。
-    # len>=3 门：「公司监事会」的 core=「公司」是通用后缀词（r959 回归
-    # 实证），2 字 core 不查停用表。
-    from .rules_patterns import _ORG_COMMON_WORD_BLOCK
-    if len(core) >= 3 and core in _ORG_COMMON_WORD_BLOCK:
-        return True
     # r956 审计 P1（章程/财经/执法语料实测）：tagger 整句成 ORG/ADDRESS——
     # 「符合法律规定和公司」「上述会议资料公司」「独立董事应当按照相关
     # 法律法规和公司」入映射表后 r015 子串召回把「法律→宁海」「会议→

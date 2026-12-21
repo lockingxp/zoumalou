@@ -167,6 +167,35 @@ def _has_text(page_text: str) -> bool:
     return len(_CJK.findall(page_text)) >= 3 or len(re.findall(r"\d", page_text)) >= 5
 
 
+def _page_image_coverage(fpage) -> float:
+    """页面最大图片对象的面积占比（J-0368 混合页检测）。
+
+    混合页（「可搜索 PDF」扫描件：整页扫描图+隐形 OCR 文字层）的图片
+    对象覆盖近全页（~1.0）；文字页的配图（logo/印章/插图）覆盖远低于此。
+    取最大单图覆盖率，阈值判定交给调用方（0.5）。pdfium 不可用或枚举
+    失败时返回 0.0（退回文字页路径，不阻断）。
+    """
+    try:
+        from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
+
+        pw, ph = fpage.get_size()
+        if pw <= 0 or ph <= 0:
+            return 0.0
+        best = 0.0
+        for obj in fpage.get_objects():
+            if obj.type != FPDF_PAGEOBJ_IMAGE:
+                continue
+            try:
+                l, b, r, t = obj.get_bounds()
+            except Exception:
+                continue
+            area = max(0.0, r - l) * max(0.0, t - b)
+            best = max(best, area / (pw * ph))
+        return best
+    except Exception:
+        return 0.0
+
+
 def analyze(path: str) -> List[bool]:
     """返回每页是否为文字型。"""
     flags: List[bool] = []
@@ -201,6 +230,89 @@ def _all_char_boxes(textpage, text: str) -> List[Optional[Tuple[float, float, fl
             boxes[i] = (float(box[0]), float(box[1]),
                         float(box[2]), float(box[3]))
     return boxes
+
+
+
+# ---- J-0356：上标数字并数感知（r981） ----
+
+# 上标判定阈值（相对前一个主线数字 char 的字号）
+_SUP_SIZE_RATIO = 0.85     # 字号 < 前数字字号 ×0.85
+_SUP_RAISE_RATIO = 0.15    # 基线抬升 > 前字号 ×0.15
+_SUP_GAP_RATIO = 0.35      # 水平间隙 < 前字号 ×0.35（charbox 是墨水框非
+                           # 步进宽度，分数形态实测间隙 0.26×字号，取 0.35
+                           # 容之；负间隙容至 -0.1×）
+_ASCII_DIGITS = "0123456789"
+
+
+def _superscript_match_text(textpage, text: str) -> str:
+    """J-0356：返回「上标数字已与主线数字分离」的匹配文本（等长）。
+
+    pypdf 7.1+ 与 pypdfium2 5.15 抽取时把「紧贴前一数字的小字号抬升
+    数字」（脚注标号/上标）并进前数（13800138000+上标2 →
+    138001380002），定长实体（PHONE 11 位等）边界守卫断匹配——J981
+    端到端实证：redact_pdf total=0、手机号全串残留产物。
+
+    逐 char 取字号与框，数字 char 同时满足
+      ①字号 < 前一主线数字字号 ×0.85
+      ②基线抬升 > 前字号 ×0.15
+      ③与前一主线数字水平紧贴（间隙 < 前字号 ×0.35，charbox 是墨水
+        框非步进宽度，负间隙容至 -0.1×）
+    判为上标延续，在匹配文本中原位替换为空格（等长 → raw 坐标与原
+    文一致，cover/boxes 下标不变；折叠层对数字间空白做删除，分隔恰
+    好消失、数字串恢复边界）。绘制仍用原 page_text——脚注标号非
+    PII，保留原文视觉。
+
+    仅游程内取字号/框（CJK 区零 C 调用）；异常或框缺失按非上标处理
+    （fail-open 到原始行为，不因 API 缺失阻断脱敏）。还原路径读产物
+    重绘文本（字号统一）不经过此处。
+    """
+    if not text or len(text) < 2:
+        return text
+    # 快路径：无相邻 ASCII 数字对直接返回（零 C 调用）
+    if not any(text[i] in _ASCII_DIGITS and text[i - 1] in _ASCII_DIGITS
+               for i in range(1, len(text))):
+        return text
+    from pypdfium2.raw import FPDFText_GetFontSize as _get_size
+
+    out = list(text)
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i] not in _ASCII_DIGITS:
+            i += 1
+            continue
+        # 数字游程 [i, j)
+        j = i
+        while j < n and text[j] in _ASCII_DIGITS:
+            j += 1
+        ref_size = ref_right = ref_bottom = None
+        k = i
+        while k < j:
+            box = None
+            size = 0.0
+            try:
+                size = float(_get_size(textpage, k))
+                box = textpage.get_charbox(k)
+            except Exception:
+                box = None
+            usable = box is not None and len(box) == 4 and size > 0
+            if not usable:
+                ref_size = ref_right = ref_bottom = None
+                k += 1
+                continue
+            left, bottom, right, top = box
+            if ref_size is not None:
+                gap = left - ref_right
+                if (size < ref_size * _SUP_SIZE_RATIO
+                        and bottom - ref_bottom > ref_size * _SUP_RAISE_RATIO
+                        and -ref_size * 0.1 <= gap < ref_size * _SUP_GAP_RATIO):
+                    out[k] = " "
+                    k += 1
+                    continue  # 上标延续：主线 ref 不更新
+            ref_size, ref_right, ref_bottom = size, right, bottom
+            k += 1
+        i = j
+    return "".join(out)
 
 
 # ---------------------------------------------------------------- 文本层重写
@@ -565,6 +677,10 @@ def _ocr_word_boxes(img, log=None) -> List:
         return []
 
 
+# Z-0367/Z-0231：代称原位写入字体路径缓存（""=未探测，None=探测失败）。
+_ALIAS_FONT_PATH = ""
+
+
 def _ocr_low_quality(boxes: List) -> bool:
     """r73：页面 OCR 词级框数是否低到「基本没读出来」的程度。
 
@@ -577,6 +693,72 @@ def _ocr_low_quality(boxes: List) -> bool:
     if not ocr.available():
         return False
     return ocr._is_low_quality_box_count(len(boxes))
+
+
+def _sample_bg_color(img_rgb, sx0: float, sx1: float, y0: float) -> Tuple[int, int, int]:
+    """Z-0231：覆盖框上缘外侧取一行像素的中位色作底色。
+
+    扫描件底色通常不是纯白（泛黄/灰底），白块填充会留可见人工痕迹；
+    取框上缘外 3px 一行的中位色（中位抗上一行文字笔画干扰）。
+    """
+    import numpy as np
+
+    h, w = img_rgb.shape[:2]
+    y = max(0, min(int(y0) - 3, h - 1))
+    x0 = max(0, int(sx0))
+    x1 = min(w, int(sx1))
+    if x1 <= x0:
+        return (255, 255, 255)
+    row = img_rgb[y, x0:x1, :3].reshape(-1, 3)
+    med = np.median(row, axis=0)
+    return int(med[0]), int(med[1]), int(med[2])
+
+
+def _alias_font(size: int):
+    """Z-0231：取代称原位写入用的 CJK 字体（PIL/FreeType 侧候选）。"""
+    from PIL import ImageFont
+
+    global _ALIAS_FONT_PATH
+    if _ALIAS_FONT_PATH == "":
+        try:
+            from .cnfont import pil_font_paths
+
+            for p in pil_font_paths():
+                try:
+                    ImageFont.truetype(p, 12)
+                    _ALIAS_FONT_PATH = p
+                    break
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        if _ALIAS_FONT_PATH == "":
+            _ALIAS_FONT_PATH = None
+    if not _ALIAS_FONT_PATH:
+        return None
+    try:
+        return ImageFont.truetype(_ALIAS_FONT_PATH, max(6, size))
+    except Exception:
+        return None
+
+
+def _fit_alias_font(alias: str, max_w: float, max_h: float, font_cache: dict):
+    """Z-0231：字号适配——自基线（框高 0.72）逐 px 递减至代称宽 ≤ 框宽。
+
+    下限 6px；仍溢出按 6px 写入（jishi 同口径：宁可溢出不可不写）。
+    """
+    size = max(6, int(max_h * 0.72))
+    while size >= 6:
+        font = font_cache.get(size)
+        if font is None:
+            font = _alias_font(size)
+            font_cache[size] = font
+        if font is None:
+            return None
+        if font.getlength(alias) <= max_w:
+            return font
+        size -= 1
+    return font_cache.get(6)
 
 
 def _redact_image_with_boxes(img, boxes, engine, mapping, cfg, log=None,
@@ -592,6 +774,14 @@ def _redact_image_with_boxes(img, boxes, engine, mapping, cfg, log=None,
 
     draw = ImageDraw.Draw(img)
     hits = 0
+    # Z-0231：非 mask 策略改为「底色采样抹除 + 代称原位写入 + 字号适配」。
+    # aliased=已写过代称的替换值（跨行同实体只在首段写，后续段只抹除）；
+    # img_rgb 惰性转换（仅出现非 mask 命中时才做整页 np 转换）。
+    import numpy as np
+
+    aliased: set = set()
+    img_rgb = None
+    font_cache: dict = {}
     for box, text, _score in boxes:
         if not text or not text.strip():
             continue
@@ -617,8 +807,23 @@ def _redact_image_with_boxes(img, boxes, engine, mapping, cfg, log=None,
             sx0 = x0 + w * before / n_chars
             sx1 = x0 + w * after / n_chars
             pad = max(1, h * 0.04)
-            fill = (0, 0, 0) if cfg.strategy_for(sp.type) == "mask" else (255, 255, 255)
-            draw.rectangle([sx0 - pad, y0 - pad, sx1 + pad, y1 + pad], fill=fill)
+            if cfg.strategy_for(sp.type) == "mask":
+                draw.rectangle([sx0 - pad, y0 - pad, sx1 + pad, y1 + pad],
+                               fill=(0, 0, 0))
+                hits += 1
+                continue
+            # Z-0231：像素抹除（底色采样填充，非纯白块）+ 代称原位写入。
+            if img_rgb is None:
+                img_rgb = np.asarray(img.convert("RGB"))
+            bg = _sample_bg_color(img_rgb, sx0 - pad, sx1 + pad, y0 - pad)
+            draw.rectangle([sx0 - pad, y0 - pad, sx1 + pad, y1 + pad], fill=bg)
+            alias = getattr(sp, "replacement", "") or ""
+            if alias and alias not in aliased:
+                aliased.add(alias)
+                font = _fit_alias_font(alias, sx1 - sx0, h, font_cache)
+                if font is not None:
+                    draw.text((sx0, (y0 + y1) / 2), alias, font=font,
+                              fill=(0, 0, 0), anchor="lm")
             hits += 1
 
     # r92 P1：扫描页同样可选计数提示（只提示，不对印章做额外遮挡）。
@@ -824,6 +1029,60 @@ def _scan_policy(mem: Dict) -> Dict:
 # r209/r213：页面级危险注释（PII 载体）剥离集合
 _LINK_SUBTYPES = {"/Link", "/FileAttachment"}
 _TEXT_ANNOT_SUBTYPES = {"/FreeText", "/Text", "/Stamp", "/Comment"}
+# J1017（J-0370）：/Widget=表单字段组件——字段 /V 值是独立于页面文本层的
+# PII 载体（脱敏只处理页面文本层），外观流 /AP 还会把值渲染成可见文字。
+# 脱敏交付件非可填写表单，宁多杀口径与 Link 一致：无条件剥离。
+_WIDGET_SUBTYPES = {"/Widget"}
+
+
+def _sanitize_annot_payload(obj) -> None:
+    """r973（J-0353）：剥离注释时同步清空其 PII 载荷。
+
+    pypdf 7 的 ``clone_from`` 全量克隆文档对象池——被剥引用的注释对象
+    （/Contents 文本、/A /URI、/FS /EF 内嵌文件流）成为孤儿仍被写入
+    产物字节（r213 7.3.1 实测：/Annots 已剥、内嵌文件 PII 字节残留、
+    结构自检 warn）。清空载荷后孤儿对象即使落盘也无 PII。
+    """
+    from pypdf.generic import NameObject, TextStringObject
+    try:
+        if "/Contents" in obj:
+            obj[NameObject("/Contents")] = TextStringObject("")
+    except Exception:
+        pass
+    try:
+        action = obj.get("/A")
+        if action is not None:
+            if hasattr(action, "get_object"):
+                action = action.get_object()
+            if action.get("/S") == "/URI" and "/URI" in action:
+                action[NameObject("/URI")] = TextStringObject("")
+    except Exception:
+        pass
+    try:
+        fs = obj.get("/FS")
+        if fs is not None:
+            if hasattr(fs, "get_object"):
+                fs = fs.get_object()
+            ef = fs.get("/EF")
+            if ef is not None:
+                if hasattr(ef, "get_object"):
+                    ef = ef.get_object()
+                for _k in list(ef.keys()):
+                    stream = ef.get(_k)
+                    if hasattr(stream, "get_object"):
+                        stream = stream.get_object()
+                    if stream is not None and hasattr(stream, "set_data"):
+                        stream.set_data(b"")
+                        # r973：/Type /EmbeddedFile 是结构自检的字节扫描
+                        # 令牌——孤儿流落盘时不得残留该标记（数据已清空，
+                        # 令牌即假阳性）。
+                        try:
+                            if "/Type" in stream:
+                                del stream[NameObject("/Type")]
+                        except Exception:
+                            pass
+    except Exception:
+        pass
 
 
 def _strip_dangerous_annotations(page) -> bool:
@@ -856,38 +1115,27 @@ def _strip_dangerous_annotations(page) -> bool:
                     continue
                 sub = obj.get("/Subtype")
                 if sub in _LINK_SUBTYPES:
-                    if sub == "/FileAttachment":
-                        # r213/pypdf7 实测：7.x ``clone_from`` 全量克隆对象池，
-                        # write 不剪枝孤儿——剥掉页 /Annots 后嵌入文件流仍以
-                        # 孤儿对象写入产物（PII 字节残留）。剥注释时同步清空
-                        # /FS /EF 各流数据，保证产物字节层面无 PII。
-                        try:
-                            fs = obj.get("/FS")
-                            fs = fs.get_object() if hasattr(fs, "get_object") else fs
-                            ef = fs.get("/EF") if fs is not None else None
-                            ef = ef.get_object() if hasattr(ef, "get_object") else ef
-                            if ef is not None:
-                                for k in list(ef.keys()):
-                                    v = ef[k]
-                                    v = v.get_object() if hasattr(v, "get_object") else v
-                                    if hasattr(v, "set_data"):
-                                        v.set_data(b"")
-                                    # r213/pypdf7：/Type /EmbeddedFile 字面令牌
-                                    # 会触发 residual_scan 的原始字节兜底计数
-                                    # （embedded=1 假警），随数据一并移除。
-                                    if hasattr(v, "get") and v.get("/Type") is not None:
-                                        try:
-                                            del v[NameObject("/Type")]
-                                        except Exception:
-                                            pass
-                        except Exception:
-                            pass
+                    _sanitize_annot_payload(obj)
+                    removed += 1
+                    continue
+                if sub in _WIDGET_SUBTYPES:
+                    # J1017（J-0370）：表单字段组件无条件剥离——/V 值与 /AP
+                    # 外观流均为 PII 载体（页面文本层脱敏不覆盖表单值）。
+                    # J1018 审计补：/FT /Sig 签名组件豁免——其 /AP 外观流
+                    # 渲染电子签章章面（组织身份非 PII），剥离会抹掉可见
+                    # 章面；签名本身脱敏改写后已失效（J-0004 告警须重签），
+                    # 保留组件只影响 cryptostate 不影响安全。
+                    if obj.get("/FT") == "/Sig":
+                        kept.append(a)
+                        continue
+                    _sanitize_annot_payload(obj)
                     removed += 1
                     continue
                 if sub in _TEXT_ANNOT_SUBTYPES:
                     # 文本型注释仅在有可见文本时剥离（无 /Contents 的纯图形标记保留）
                     c = obj.get("/Contents")
                     if c is not None and str(c).strip():
+                        _sanitize_annot_payload(obj)
                         removed += 1
                         continue
             except Exception:
@@ -902,6 +1150,54 @@ def _strip_dangerous_annotations(page) -> bool:
         return True
     except Exception:
         return False
+
+
+def _strip_dangerous_catalog(writer) -> None:
+    """J1017（J-0370）：剥离文档级危险对象（写盘前调用一次）。
+
+    r209/r213 只剥页级注释；7.x ``clone_from`` 会把文档级 catalog 对象
+    整体克隆进产物——/OpenAction（打开即执行的 JS 动作）、/Names
+    /JavaScript（文档级脚本名树）、/AcroForm（表单字段 /V 值是独立于
+    页面文本层的 PII 载体，/XFA 数据即整份表单 XML）全部残留
+    （J1016 探针 _probe_j1016_pdfobj.py 实证）。本函数清理：
+      * /OpenAction 整删（脱敏产物无合法打开动作场景，宁多杀）；
+      * /Names 的 /JavaScript 子树整删（/Dests 等其他 Names 保留）；
+      * /Names 的 /EmbeddedFiles 子树整删（J1062/J-0382：嵌入附件是
+        独立于页面文本层的 PII 载体——/Filespec+/EF 携带完整附件内容
+        （源表格/数据附录），附件面板可直接提取；探针实证残留，且
+        ByteStringObject 的 hex 编码形态可躲过产物字节搜索，须按对象
+        图断引用。脱敏交付件不携带源文档附件，宁多杀）；
+      * /AcroForm 整删（字段值+外观流均为 PII 载体；产物为脱敏交付件
+        而非可填写表单；页级 /Widget 注释由 _strip_dangerous_annotations
+        同步剥离，字段对象失去全部引用后不落盘）。
+    还原流程（restore_pdf）不调用本函数，保留原始文档结构（同注释剥离口径）。
+    """
+    try:
+        root = writer._root_object
+    except Exception:
+        return
+    try:
+        if "/OpenAction" in root:
+            del root["/OpenAction"]
+    except Exception:
+        pass
+    try:
+        names = root.get("/Names")
+        if names is not None:
+            names = names.get_object() if hasattr(names, "get_object") else names
+            if "/JavaScript" in names:
+                del names["/JavaScript"]
+            if "/EmbeddedFiles" in names:
+                del names["/EmbeddedFiles"]
+            if not names:
+                del root["/Names"]
+    except Exception:
+        pass
+    try:
+        if "/AcroForm" in root:
+            del root["/AcroForm"]
+    except Exception:
+        pass
 
 
 def detect_signature_fields(reader) -> int:
@@ -1033,6 +1329,13 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
     # 被移除，须在 writer 附着页上操作（clone_from 预附着，代价是多一次
     # 全文档克隆）；6.x 维持原路径，产物字节级零回归。
     _py7 = _pypdf_major() >= 7
+    # r973（J-0353）：7.x clone_from 会把页面注释/内嵌文件对象克隆进
+    # writer 对象池，循环尾页级 /Annots 剥离后这些对象成为孤儿仍被写
+    # 入产物字节——由 _sanitize_annot_payload 在剥离时清空载荷
+    # （/Contents、/A /URI、/FS /EF 数据与 /Type 令牌），孤儿落盘也无
+    # PII（r213 7.3.1 实证：PII 字节/结构令牌双清零）。不采 clone 前
+    # 剥离：reader 页 /Annots 数组变更不传导进 clone，而载荷清空会传
+    # 导，反使循环尾剥离因「无 /Contents」按图形标记保留注释。
     writer = PdfWriter(clone_from=reader) if _py7 else PdfWriter()
 
     with _SafePdfDocument(src) as pdf:
@@ -1045,6 +1348,7 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
         # 取一遍（文字型大 PDF 等于全量抽取两遍）。这里把文本缓存下来供主
         # 循环复用，扫描页缓存空串（其文本无用且省内存）。
         is_text_pages: List[bool] = []
+        hybrid_pages: List[bool] = []
         page_text_cache: List[str] = []
         with _pdfium_section():
             for _i in range(n_pages):
@@ -1052,7 +1356,16 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                 _tp = _fp.get_textpage()
                 _text = _tp.get_text_range()
                 is_text = _has_text(_text)
+                # J-0368：混合页检测——有文字层但存在近整页大图的页面
+                # （「可搜索 PDF」扫描件：整页扫描图+隐形 OCR 文字层）。
+                # 这类页按文字页走 clean 只剥文本指令，图片像素中的原文
+                # 原样保留（提取图片即得原文+视觉重影）；标记后 clean 模式
+                # 对其走光栅化分支（渲染合成页+涂框+整页替换），图片与
+                # 文字层一并抹除。阈值 0.5：整页扫描图覆盖 ~1.0，文字页
+                # 配图（logo/印章/插图）远低于此。
+                _hyb = is_text and _page_image_coverage(_fp) >= 0.5
                 is_text_pages.append(is_text)
+                hybrid_pages.append(_hyb)
                 page_text_cache.append(_text if is_text else "")
                 _tp.close()
                 _fp.close()
@@ -1124,11 +1437,17 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                     page_text = page_text_cache[page_index]
                     with _pdfium_section():
                         tp = fpage.get_textpage()
-                    folded = FoldedText(page_text)
-                    spans = _find_spans_in_text(page_text, engine, mapping)
+                    # J-0356（r981）：上标数字并数感知——匹配文本与绘制文本
+                    # 分离。spans 用 match_text 求得（上标数字已空格化），
+                    # 但 raw 坐标两串等长通用，cover/boxes 仍按原
+                    # page_text 下标；to_raw_span 须用 match_text 自己的
+                    # FoldedText 实例（折叠分段随空格化变化）。
+                    match_text = _superscript_match_text(tp, page_text)
+                    folded_match = FoldedText(match_text)
+                    spans = _find_spans_in_text(match_text, engine, mapping)
                     cover: List = [None] * len(page_text)
                     for sp in spans:
-                        rs, re_ = folded.to_raw_span(sp.f_start, sp.f_end)
+                        rs, re_ = folded_match.to_raw_span(sp.f_start, sp.f_end)
                         for i in range(rs, min(re_, len(page_text))):
                             cover[i] = sp
                         secrets.append(sp.plain)
@@ -1137,7 +1456,17 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                         boxes = _all_char_boxes(tp, page_text)
                     runs = _segment(page_text, cover, boxes)
 
-                    if mode == "raster":
+                    # J-0368：clean 模式遇混合页（图片+隐形文字层）转光栅化——
+                    # 真清洗只剥文本指令，图片像素中的原文原样保留；光栅化
+                    # 渲染合成页并按文字层 span 涂框，图片与文字层一并抹除。
+                    # overlay/raster 模式用户显式选择，不干预。
+                    # J1014 审计补：仅在有命中时转光栅化——无命中的混合页
+                    # 无需脱敏，整页转图徒增体积且无谓丢失文字层。
+                    _eff_mode = ("raster"
+                                 if (mode == "clean" and hybrid_pages[page_index]
+                                     and spans)
+                                 else mode)
+                    if _eff_mode == "raster":
                         with _pdfium_section():
                             img = _render_page(fpage, scale=scale)
                             _ph = float(fpage.get_height())
@@ -1152,13 +1481,19 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                                 pg = writer.pages[page_index]
                             src_page = pg
                             n_raster += 1
-                            page_note = "文字页 光栅化脱敏"
+                            if hybrid_pages[page_index]:
+                                page_note = "混合页 光栅化脱敏（图片+文字层）"
+                                notes.append(
+                                    f"第 {page_index + 1} 页为图片+文字层混合页，"
+                                    f"已整页光栅化脱敏（图片像素中的原文一并抹除）")
+                            else:
+                                page_note = "文字页 光栅化脱敏"
                         else:
                             n_overlay += 1
                             page_note = "文字页 光栅化失败，原样保留"
                             notes.append(f"第 {page_index + 1} 页光栅化失败，"
                                          f"已原样保留，需人工确认")
-                    elif mode == "overlay":
+                    elif _eff_mode == "overlay":
                         layer = _make_text_layer(src_page, runs, cfg, draw_plain=False)
                         if layer:
                             src_page.merge_page(PdfReader(layer).pages[0])
@@ -1294,23 +1629,9 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                 if not _py7:
                     writer.add_page(pg)  # 7.x 页已随 clone_from 附着，勿重复
 
-        if _py7:
-            # r213/pypdf7 实测：7.x clone_from 会把 FileAttachment 的嵌入流
-            # 登记到根级 /Names /EmbeddedFiles（r208「全量重写天然剥离根级
-            # 嵌入文件」在 7.x clone_from 路径不成立），注释剥净后根级计数
-            # 仍 >0 触发残留告警。显式删根级嵌入文件树。
-            try:
-                from pypdf.generic import NameObject as _NO
-                root = writer._root_object
-                names = root.get("/Names")
-                if names is not None:
-                    names = names.get_object() if hasattr(names, "get_object") else names
-                    if names is not None and _NO("/EmbeddedFiles") in names:
-                        del names[_NO("/EmbeddedFiles")]
-                    if names is not None and not names:
-                        del root[_NO("/Names")]
-            except Exception:
-                pass
+        # J1017（J-0370）：文档级危险对象清理（/OpenAction//Names JS//
+        # AcroForm）——7.x clone_from 整体克隆 catalog，页级剥离不覆盖。
+        _strip_dangerous_catalog(writer)
 
     with open(dst, "wb") as fh:
         writer.write(fh)
