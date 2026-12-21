@@ -421,6 +421,31 @@ def _org_trim_tail_start(folded: str, s: int, e: int, tail_len: int) -> int:
     return s
 
 
+_ORG_LIST_SUFFIXES = (
+    "局", "办", "委", "部", "心", "社", "馆", "校", "会", "联", "科",
+    "台", "站", "队", "所", "处", "中心", "办公室",
+)
+
+
+def _org_list_swallow(raw_span: str) -> bool:
+    """r973：导航/部门名单连吞判定（详见使用点注释）。
+
+    判定基于 **folded 原文区间**（hit.text 是去换行形态，split("\n")
+    永远 1 行——名单连吞在 folded 上匹配时换行被当普通字符吞进，
+    但原文区间保留换行）。≥4 行全短即名单（每行一个条目）；3 行需
+    ≥2 行以机构后缀结尾——排除财报窄列断行（「山东省国际信/托股份
+    有限公/司」后缀 0、「张家界/华天酒/店」后缀 1、「XX有限公/司」
+    2 行不触发）。
+    """
+    lines = raw_span.split("\n")
+    if len(lines) < 3 or any(len(ln) > 10 for ln in lines):
+        return False
+    if len(lines) >= 4:
+        return True
+    suf = sum(1 for ln in lines if ln.endswith(_ORG_LIST_SUFFIXES))
+    return suf >= 2
+
+
 def match_rules(folded: str, cfg) -> List[RuleHit]:
     """
     在折叠文本上跑全部启用的规则，返回候选命中。
@@ -1290,6 +1315,38 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
     # 资产/负债/余额/人民币等财经词素，命中即拒（过度方向保守）。
     hits = [h for h in hits if not (h.type == "ADDRESS" and any(
         w in h.text for w in ("资产", "负债", "余额", "人民币")))]
+    # r973 审计 P2（政府网站导航/部门名单实测）：RE_ORG lazy 跨行把
+    # 名单逐条连吞成一个键（「新闻中心\n领导之窗\n…\n12345政民互动」
+    # 「县委办\n县人大办\n…\n县发改局」），假名替换后整列导航全毁。
+    # 特征：≥3 行、每行 ≤10 字、≥2 行以机构后缀结尾——名单的每行是
+    # 完整机构条目（县农业农村局/县商务局）；财报表格窄列断行（「淮南
+    # 矿业（集团）有限责任\n公司」「张家界\n华天酒\n店」）行数 ≤2 或
+    # 含长行或后缀行 <2，不受影响；「XX有限公\n司」类断行不以「司」
+    # 计后缀（「公司」被切断），保留原判。
+    hits = [h for h in hits if not (
+        h.type == "ORG" and _org_list_swallow(folded[h.start:h.end]))]
+    # r973：ORG 候选首连字符（「-南漳县人民政府」——网站导航分隔符
+    # 「-->」的「-」被 lazy 左滑吞进键头），假名后残留「-」破坏排版。
+    # 首字符为连字符/箭头残片即裁到字母/汉字起（裁后不足 4 字放弃）。
+    _cleaned_hits = []
+    for h in hits:
+        if h.type == "ORG" and h.text.startswith(("-", "—", "–", ">", "→")):
+            _t = h.text.lstrip("-—–>→ ")
+            if len(_t) >= 4:
+                _off = len(h.text) - len(_t)
+                h = RuleHit(h.type, h.start + _off, h.end, _t, h.score)
+            else:
+                continue
+        _cleaned_hits.append(h)
+    hits = _cleaned_hits
+    # r973 审计 P1（执法案卷实测）：叙述虚词统一出口——「覆盖了主要
+    # 驾培市场」的 lazy 左滑从「盖」起跳（「覆」被跳过），「市场」的
+    # 「市」当区划后缀锚，_DIV_CHAIN_RE 分支产出「盖了主要驾培市」
+    # 整段（该分支无逐分支虚词守卫，1115 分支的 _ADDR_PROSE_JUNK_RE
+    # 检查覆盖不到）。统一出口与财经词素同构：真地址不含虚词；
+    # 「和平路」类含虚词真地址不收虚词字的既有口径不变。
+    hits = [h for h in hits if not (h.type == "ADDRESS"
+                                    and _ADDR_PROSE_JUNK_RE.search(h.text))]
 
     # --- 人名（形态 + 姓氏）
     if "PERSON" in enabled:
