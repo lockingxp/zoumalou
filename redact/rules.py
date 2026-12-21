@@ -2034,6 +2034,13 @@ def _tail_gate(name: str) -> bool:
         return True  # 交由 is_plausible 拒（其内部 if not core: return False）
     if core[:2] in COMPOUND_SURNAMES:
         return True
+    # R970 审计：3 字候选名部（去姓）是高频词即拒——「章股东」（姓「章」
+    # +名「股东」）把高频词当人名建键（「第四章 股东和股东会」→「第四
+    # 陈 梅强和卫国华」）。只查静态纯叙述词表（_ORG_COMMON_WORD_BLOCK）
+    # ——并集含「建国/卫生」类可作名部的 HF 词，误杀王建国/李卫生实测
+    # （r955 注释同警示）。真人名去姓后是低频字组合（述权/洪波）不受影响。
+    if len(core) == 3 and core[1:] in _ORG_COMMON_WORD_BLOCK_STATIC():
+        return False
     if (len(core) == 3 and core[0] in SURNAMES and core[1] in GIVEN_TAIL):
         return True
     # r614 审计：官方隐名形态「姓+某」「姓+某某」预筛放行（与 is_plausible
@@ -2043,6 +2050,19 @@ def _tail_gate(name: str) -> bool:
         return True
     return core[-1] in GIVEN_TAIL or core in _GIVEN_WORDS_2_SET \
         or (len(core) >= 3 and core[1:] in _GIVEN_WORDS_2_SET)
+
+
+_ORG_GUARD_PROXY_CACHE = None
+
+
+def _ORG_COMMON_WORD_BLOCK_STATIC():
+    """R970：_ORG_COMMON_WORD_BLOCK 的延迟代理（rules_patterns 反向依赖
+    rules，直接 import 会循环；调用时才取，模块级缓存）。"""
+    global _ORG_GUARD_PROXY_CACHE
+    if _ORG_GUARD_PROXY_CACHE is None:
+        from .rules_patterns import _ORG_COMMON_WORD_BLOCK
+        _ORG_GUARD_PROXY_CACHE = _ORG_COMMON_WORD_BLOCK
+    return _ORG_GUARD_PROXY_CACHE
 
 
 # r480：尾段已迁至 rules_role.py（门面末尾 re-export 避循环导入）
