@@ -443,13 +443,25 @@ _ORG_PROSE_MARKS = (
     # （法院名前的时间叙述被吞，替换后开庭时间损坏）。时段词真机构名
     # 绝不含（「上午/下午/中午/傍晚/凌晨/半夜」逐词预检零冲突）。
     " 上午 下午 中午 傍晚 凌晨 半夜"
+    # r968 审计 P0 实证（保险/财报批次 NER 动词短语长键 + lazy 左滑）：
+    # 「拟提请公司」「本事项尚需提交公司」「班子办理公司」「促进董监高
+    # 充分行」「议案提交公司」「授权自公司」「降低公司」「购买责任保险」
+    # 类动词短语键——键尾机构后缀合法、键头动词链。fragment LCS 切片
+    # 把假名碎片贴到正文（「董事会京州港公司股东大会」x1553 级扩散）。
+    # 「办理/班子/尚需/议案/充分/购买/聘任/今后」真机构名零冲突
+    # （逐词预检）；「拟提请/促进/授权/降低/保障/确定」入 HEAD 表
+    # （中尾段合法：「中国XX促进会/住房保障公司」类不误杀）。
+    " 办理 班子 尚需 议案 充分 购买 聘任 今后"
 )
 _ORG_PROSE_MARK_RE = re.compile("|".join(_ORG_PROSE_MARKS.split()))
 
 # r967：关系/时间描述词——只在 core **开头**才拒（「控股子公司」「全资
 # 子公司」类无字号关系描述打头成键；中尾段「湖南盐津铺子控股」是合法
 # 集团控股结构放行）。与 _ORG_PROSE_MARK_RE（任意位置）分表。
-_ORG_PROSE_HEAD_RE = re.compile(r"(?:全资|控股|参股|近期)")
+_ORG_PROSE_HEAD_RE = re.compile(r"(?:全资|控股|参股|近期|拟提请|促进|授权|降低|保障|确定)")
+
+# R968：治理词尾——键以治理链词结尾时剥掉再查 PROSE（r963 治理链保留）
+_GOV_TAIL_RE = re.compile(r"(?:监事会|董事会|股东会|股东大会|委员会)$")
 
 # r956：行业词白名单——真机构名正常成分（「综合行政执法局」类），命中
 # hf 冻结词时豁免。只收机构名高频行业/职能词。
@@ -486,7 +498,11 @@ def _org_key_hygiene_bad(name: str) -> bool:
     # len>=3 门：「公司监事会」的 core=「公司」是通用后缀词（r959 回归
     # 实证），2 字 core 不查停用表。
     from .rules_patterns import _ORG_COMMON_WORD_BLOCK
-    if len(core) >= 3 and core in _ORG_COMMON_WORD_BLOCK:
+    # R968：停用表同时查整词 name——「保险经纪公司」类泛指类型词整词
+    # 入表，但剥后缀后 core=「保险经纪」不在表放行建键。双查与 PROSE
+    # 同规（表内词整词/剥后缀均判坏，真机构名零冲突）。
+    if (len(core) >= 3 and core in _ORG_COMMON_WORD_BLOCK) \
+            or (name in _ORG_COMMON_WORD_BLOCK):
         return True
     # r956 审计 P1（章程/财经/执法语料实测）：tagger 整句成 ORG/ADDRESS——
     # 「符合法律规定和公司」「上述会议资料公司」「独立董事应当按照相关
@@ -499,7 +515,13 @@ def _org_key_hygiene_bad(name: str) -> bool:
     # ② core 含高频词典词且不在行业词白名单——「会议/人员」类公文词
     #   不入机构键；「行政/公安/教育」类行业词是机构名正常成分，白名单
     #   放行（「综合行政执法局」类真机构不伤）。
-    if _ORG_PROSE_MARK_RE.search(core):
+    # R968：PROSE 同时查原始 name——「责任人员充分行」的尾 2 字「分行」
+    # 被当机构后缀剥除后 core=「责任人员充」躲过 PROSE（「充分」被截），
+    # 键放行后 fragment 切片扩散。name 查 PROSE 前先剥治理词尾
+    # （「公司监事会」的「监事会」本身是后缀、也是 r964 MARKS 成员，
+    # 不剥会误杀治理链 r959 断言的合法键）。
+    _name_stripped = _GOV_TAIL_RE.sub("", name)
+    if _ORG_PROSE_MARK_RE.search(core) or _ORG_PROSE_MARK_RE.search(_name_stripped):
         return True
     # r967：关系/时间描述词只在 core 开头才拒（中尾段「XX控股」合法，
     # 见 _ORG_PROSE_HEAD_RE 注）。
