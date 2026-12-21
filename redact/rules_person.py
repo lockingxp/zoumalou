@@ -93,6 +93,11 @@ PERSON_DENY = {
 
 # 词表 -> 单次正则交替（性能优化，见 _alt_pattern 注释）：
 # 这三张表在 is_plausible_person_name 里被高频调用，改成一次 C 层扫描。
+# J-0352：2 字人名候选首字连词/介词表（伪名-明文接缝切片守卫，详见
+# is_plausible 内注释）。全表无常见姓（「和」姓极罕见不在保护面）。
+_PERSON_LEAD_FUNC_CHARS = frozenset("与及或同跟而且则即了的把被将对为以之和")
+
+
 _JUDICIAL_STOPWORDS_RE = _alt_pattern(JUDICIAL_STOPWORDS)
 
 # 指示代词+辖区泛称（我/本/该/其 + 至多2字 + 辖区）：谓语宾语而非具体地址。
@@ -670,6 +675,13 @@ def _is_plausible_person_name_uncached(text: str) -> bool:
     if _JUDICIAL_STOPWORDS_RE.search(text):
         return False
     if _PERSON_DENY_RE.search(text):
+        return False
+    # J-0352（共享池）：伪名+明文接缝切片——第一轮伪名「宁海和」末字
+    # 「和」（连词）+ 相邻明文「工程大学」首字「工」拼出 2 字串「和工」，
+    # 被当人名建键（源中无此串，二次脱敏假阳性）。2 字候选首字为高频
+    # 连词/介词虚词即拒——这些字作姓的仅「和」极罕见（和珅类历史人物，
+    # 2 字边界本就不召回）；「于/方/向/白/金」类真姓氏不在表内不受影响。
+    if n == 2 and core[0] in _PERSON_LEAD_FUNC_CHARS:
         return False
     # 「X一下」是"说明一下/查一下"之类的动宾片段，绝不会是人名
     if "一下" in core:
