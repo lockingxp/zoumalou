@@ -42,6 +42,12 @@ class FileResult:
     audit_status: str = ""
     audit_hits: int = 0
     audit_note: str = ""
+    # J1050：审计判定依据摘要（类型×判定路径，零原文）——贯通自
+    # AuditResult.basis，供机器可读报告消费。
+    audit_basis: str = ""
+    # J1050：审计判定依据摘要（类型×判定路径，零原文）——贯通自
+    # AuditResult.basis，供机器可读报告消费。
+    audit_basis: str = ""
     # r156：PDF 取证级结构残留自检摘要（不含原文），只计数与固定标识。
     audit_structural: str = ""
 

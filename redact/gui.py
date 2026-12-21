@@ -1617,6 +1617,19 @@ class MainWindow(QMainWindow):
         self.cb_ner.addItem("词典+jieba 分词（MIT，纯本地，识别更稳）", "jieba")
         self.cb_ner.addItem("最高召回（jieba+tagger-35m，最全但较慢）", "max_recall")
         self.cb_ner.addItem("关闭 NER（只跑规则层）", "off")
+        # J1017（J-0369）：max_recall 档依赖 onnxruntime+模型，缺依赖时
+        # 实际等效「词典+jieba」（J-0318 降级告警只有日志）——档位文字
+        # 如实标注，避免用户误以为补召能力生效。探测失败按可用呈现
+        # （保守不阻断；运行期 get_ner 仍有降级告警兜底）。
+        try:
+            from .ner import max_recall_available as _mra
+            if not _mra():
+                _i = self.cb_ner.findData("max_recall")
+                if _i >= 0:
+                    self.cb_ner.setItemText(
+                        _i, "最高召回（本机缺 tagger 运行时，实际等效「词典+jieba」）")
+        except Exception:
+            pass
         f.addRow("模式：", self.cb_ner)
         self.ed_officers = QLineEdit()
         # r347：框被两个词库按钮挤窄，长 placeholder 显示不全（截图证实）→

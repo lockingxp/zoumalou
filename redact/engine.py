@@ -257,12 +257,6 @@ def _org_fragment_chunk(key: str) -> Optional[Tuple[str, int]]:
     # 字母字号（「3M」）不具字号语义，召回只会误伤同形门牌/型号。
     if sum(1 for ch in chunk if "一" <= ch <= "鿿") < 2:
         return None
-    # r966 审计 P0 防线④：chunk 本身是常用词/会计科目时不产片段索引——
-    # 「合同资产公司」剥后缀的 chunk「合同资产」恰为会计科目，其 LCS
-    # 会把正文所有「合同资产/资产负债」类词素召成假名（全文崩坏）。
-    from .rules_patterns import _ORG_COMMON_WORD_BLOCK
-    if chunk in _ORG_COMMON_WORD_BLOCK:
-        return None
     return chunk, i
 
 
@@ -2828,6 +2822,22 @@ class RedactionEngine:
                     continue  # 空匹配（零宽断言）跳过
                 if any(not (e0 <= cs or s0 >= ce) for cs, ce in covered):
                     continue  # 重叠让位：主路/补召优先，自定义只补漏
+                # J1042（借鉴 Presidio PatternRecognizer.context）：可选
+                # 上下文词守卫——命中处前 window 字符内须出现 context 词
+                # 才生效（substring 口径，零依赖）。缺省空=零行为变化。
+                _ctx = item.get("context") or []
+                if _ctx:
+                    _win = item.get("context_window", 40)
+                    if not isinstance(_win, int) or isinstance(_win, bool) \
+                            or not 1 <= _win <= 512:
+                        _win = 40
+                    _prefix = folded.folded[max(0, s0 - _win):s0]
+                    # J1043：context 词按原文填写（可含空格/分隔符），
+                    # 匹配在折叠文本上——须同口径归一，否则「工单 100」
+                    # 这类带空格的词永不命中。
+                    if not any(strip_separators(w) in _prefix
+                               for w in _ctx if strip_separators(w)):
+                        continue
                 text = folded.folded[s0:e0]
                 plain = strip_separators(text)
                 if not plain:
