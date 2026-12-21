@@ -432,7 +432,7 @@ def audit_verify(output_root: str, mapping_files: Optional[Sequence[str]] = None
                     log(f"  [无法判定] 抽取失败/空文本：{os.path.basename(fp)}")
                 continue
             flat = normalize_for_key(raw)
-            for p in find_residual_keys(flat, actx):
+            for p in find_residual_keys(flat, actx, raw):
                 ctx = _context_of(fp, p)
                 kind = "whitelist" if any(pat.search(ctx) for pat in whitelist_pats) \
                     else "leak"
