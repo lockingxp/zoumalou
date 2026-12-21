@@ -100,7 +100,11 @@ _ADDR_PRONOUN_RE = re.compile(r"[我本该其][一-龥]{0,2}辖区")
 # r954 审计 P1：地址命中含叙述/连接虚词即拒绝（详见 rules.py 地址 emit 处
 # 注释）——「各资产组或者资产组组」类会计术语被「组」锚卷成地址。真实
 # 地址不含这些字；「和」因和平路/和平里类真地址不收。
-_ADDR_PROSE_JUNK_RE = re.compile(r"[或者在为与及于是把被将其之]")
+_ADDR_PROSE_JUNK_RE = re.compile(r"[或者在为与及于是把被将其之了]")
+# r973 审计 P1（执法案卷实测）：补「了」——「覆盖了主要驾培市场」的 lazy
+# 左滑从「盖」起跳（「覆」被跳过），「市场」的「市」当区划后缀锚，命中
+# 「盖了主要驾培市」整段（假名后句子全毁）。真地址（省市区县镇村组+道路
+# 门牌）不含「了」；「和平路」类含虚词真地址不收虚词字的既有口径不变。
 _PERSON_DENY_RE = _alt_pattern(PERSON_DENY)
 _PERSON_BLOCK_WORDS_RE = _alt_pattern(PERSON_BLOCK_WORDS)
 
