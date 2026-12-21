@@ -1449,6 +1449,13 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             nick = folded[s:e]
             if nick in _NICK_STOPWORDS:
                 continue
+            # J-0352（共享池）：称谓分支首字虚词拒——伪名「宁海和」末字
+            # 「和」（连词）+ 明文「工程大学」首字「工」（工∈称谓表）拼出
+            # 「和工」命中 X称谓 形态（源中无此串，二次脱敏假阳性）。
+            # 真昵称「张工/李总/王助理」首字是姓氏，不受影响。
+            from .rules_person import _PERSON_LEAD_FUNC_CHARS
+            if nick[0] in _PERSON_LEAD_FUNC_CHARS:
+                continue
             # r953：前 2 字常用词检查只对前缀形态（老/小/晓/阿+X）生效——
             # 称谓分支「方法官」（方+法官）的前缀「方法」是高频词但整体是
             # 真人名形态，前缀检查会误杀（blind3 legal 域实证）。
