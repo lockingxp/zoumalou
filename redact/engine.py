@@ -586,6 +586,10 @@ def _reclassify_structured(text: str) -> Optional[str]:
 # （「Kevin Pead」标题残留）。FoldedText 折叠时剥离空格（「Kevin Pead」→
 # 「KevinPead」），故正则按无空格连续 Title Case 词序列匹配（2-3 段），
 # 停用词表排除常见普通词，与 NER 候选同口径过滤。
+# r977：法律文书结构词——「第X条/款/项/章」（数字/中文数字全形态）。
+# NER tagger 偶发把条文引用标 PERSON（0.60 低置信），正则守卫整词拒。
+_RE_LAW_ARTICLE = re.compile(
+    r"第[一二三四五六七八九十百千零0-9]+[条款项章]")
 _RE_EN_PERSON = re.compile(r"(?<![a-zA-Z])[A-Z][a-z]+(?:[A-Z][a-z]+){1,2}(?![a-zA-Z])")
 _EN_PERSON_STOP = frozenset({
     "The", "A", "An", "And", "Of", "For", "In", "On", "At", "To", "With",
@@ -1104,10 +1108,56 @@ class RedactionEngine:
                                 or (_rb and (_rb in rules._HF_DICT_WORDS
                                              or _rb in rules._common_words_active())):
                             continue
+                        # R970 审计：3 字候选去姓后是高频词即拒——「章股东」
+                        # (姓「章」+名「股东」) 类把高频词当人名建键（「第四章
+                        # 股东和股东会」→「第四陈 梅强和卫国华」）。只查静态
+                        # 纯叙述词表——并集含「建国/卫生」类可作名部的 HF 词，
+                        # r955 注释警示过误杀 tagger 召回（王建国/李卫生实测）。
+                        if len(text) == 3 and text[1:] in rules._ORG_COMMON_WORD_BLOCK:
+                            continue
                     # r957 审计 P1：国家/地区英文专名——「HttpClient When
                     # China Pays」的 China 单独成 ORG（tagger 标 ORG 过
                     # hygiene）；国家名非机构，与 _ORG_EN_STOP 同口径。
                     if etype == "ORG" and text in rules._ORG_EN_STOP:
+                        continue
+                    # r966 审计 P0×2：max_recall NER 把高频双字常用词/
+                    # 财经词/公文词（资产/负债/余额/公司/金额/机关…）误判
+                    # 为 ORG/ADDRESS，建键后 known 召回（2 字键放行）把误报
+                    # 放大到全文（「资产」x413→＊＊，产物不可用）。整词命中
+                    # 停用表即拒；合法长名（XX公司）整词不在表内不受影响。
+                    _plain = strip_separators(text)
+                    # r977（R977 噪声轮审计 P2）：法律文书结构词永不建人名键
+                    # ——「第五条」被 tagger 0.60 置信度标 PERSON（条文引用
+                    # 形态「第X条/款/项/章」与人名 2-3 字形态碰撞），假名
+                    # 替换后法条引用全毁（审计实证：金融监管案卷 4 处）。
+                    # 正则守卫（数字/中文数字全形态），零误杀面（人名不含
+                    # 「第…条」形态）。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and _RE_LAW_ARTICLE.fullmatch(_plain):
+                        continue
+                    if etype in ("ORG", "ADDRESS") and (
+                            # R968：≥3 字用三表并集；2 字只查静态表——
+                            # HF 词典含「深圳/烟台」类高频地名，2 字键
+                            # 误杀面大（r505/r506 的 2 字放行初衷是
+                            # 地址/机构简称召回，J761c 跨行键依赖它）。
+                            (_plain in rules._org_guard_words() if len(_plain) >= 3
+                             else _plain in rules._ORG_COMMON_WORD_BLOCK)):
+                        continue
+                    # R968：NER 长 ORG 片段（≥4 字）无机构后缀即拒——
+                    # 动词短语整段误标 ORG 的碎片化根源（详见
+                    # rules_patterns._ORG_LONG_TAIL_RE 注释）。
+                    if etype == "ORG" and len(text) >= 4 \
+                            and not rules._ORG_LONG_TAIL_RE.search(strip_separators(text)):
+                        continue
+                    # R968：NER ORG 候选含 PROSE 叙述动词（拟提请/充分/
+                    # 办理/尚需…）即拒——与规则层键卫生同规。原只查静态
+                    # 并集表，长片段「责任人员充分行」不在表内放行建键，
+                    # fragment LCS 切片把假名碎片贴到正文（「高级管理
+                    # 人员」→「高级管理京州湾分」）。
+                    if etype == "ORG" and rules._ORG_PROSE_MARK_RE.search(text) \
+                            and not text.endswith(
+                                ("监事会", "董事会", "股东会", "股东大会",
+                                 "委员会", "人大", "政府")):
                         continue
                     # r782：公开人物白名单——seatbelt 标注共识排除公众人物，
                     # 防过度脱敏（名人/机构名被误脱）。
@@ -2169,6 +2219,8 @@ class RedactionEngine:
         强校验类型不在此传播。
         """
         from .rules import build_loose_pattern
+        from .rules_patterns import _org_guard_words, _ORG_COMMON_WORD_BLOCK
+        from .rules_postprocess import _ORG_PROSE_MARK_RE
 
         covered = [(s.f_start, s.f_end) for s in spans]
         # r951 压测：重叠/包含查询排序加速。covered 与 spans 平行（删除
@@ -2215,7 +2267,16 @@ class RedactionEngine:
                 # _org_fragment_chunk 同款守卫）
                 and not (k[0] == "ORG"
                          and (k[1].count("(") != k[1].count(")")
-                              or k[1].count("（") != k[1].count("）")))]
+                              or k[1].count("（") != k[1].count("）")))
+                # r966 审计 P0 防线②：常用词键不召回——即使上游误建键
+                # （「资产/公司」类），known 字面召回也不得放大到全文。
+                # 建键源头已在 NER 过滤链拦截（防线①），此处兜底。
+                and not (k[0] in ("ORG", "ADDRESS")
+                         and ((k[1] in _org_guard_words() if len(k[1]) >= 3
+                               else k[1] in _ORG_COMMON_WORD_BLOCK)
+                              # R968：PROSE 脏键不召回（「责任人员充分行」
+                              # 类——建键各路径防不住时按最终键文本收口）
+                              or _ORG_PROSE_MARK_RE.search(k[1])))]
         # 长键优先：先让超长 key 占位，短键因重叠被跳过
         keys.sort(key=lambda kv: (-len(kv[0]), kv[0]))
         # r013：pattern 缓存——find 逐 run 调用本函数，大文件数千 run ×
@@ -2455,6 +2516,15 @@ class RedactionEngine:
             if k[0] not in ("ORG", "ADDRESS") or k[1] in self._frag_indexed:
                 continue
             self._frag_indexed.add(k[1])
+            # R968：键含 PROSE 叙述动词（「责任人员充分行」「拟提请公司」
+            # 类 NER/规则层脏键）不索引——其 2-gram 滑窗（人员/责任/拟提
+            # 等）会把假名碎片经 LCS 补召贴到正文高频常用词上（「高级
+            # 管理人员」→「高级管理京州湾分」x1553 级扩散）。键卫生在
+            # 建键各路径逐一补防仍有漏（salvage 切点后置），此处按最终
+            # 键文本收口：脏键宁可不召回 fragment（单处残留），不可扩散。
+            from .rules_postprocess import _ORG_PROSE_MARK_RE as _prose_re
+            if _prose_re.search(k[1]):
+                continue
             if len(k[1]) < 4 or len(v) != len(k[1]):
                 continue
             ext = _org_fragment_chunk(k[1])
@@ -2495,6 +2565,7 @@ class RedactionEngine:
         跨文件同源同假值。过度方向（春意类常用词恰为字号时被一并脱敏）
         是保守方向，与 under-mask 相比可接受。
         """
+        from .rules_patterns import _org_guard_words
         self._index_org_fragments(mapping)
         if not self._frag_index:
             return
@@ -2526,7 +2597,20 @@ class RedactionEngine:
                 continue
             rep = next(iter(reps))
             frag = text[a:c]
-            if rep == frag or frag in _ORG_FRAG_BLOCK:
+            # r966 审计 P0 防线③：LCS 片段命中常用词停用表即跳过——
+            # chunk「合同资产」与正文「资产负债表」的公共子串「资产」
+            # 类误召（known 放大全文的第三条路径）。首/尾虚词剥离后
+            # 核心在停用表同样拦（「同资产」剥「同」=「资产」）；核心
+            # <2 字放行（「同爱」剥「同」=「爱」，真字号不误杀）。
+            if rep == frag or frag in _ORG_FRAG_BLOCK \
+                    or frag in _org_guard_words():
+                continue
+            _core = frag
+            if _core[0] in "同与及或和的了个为是在是":
+                _core = _core[1:]
+            if _core and _core[-1] in "同与及或和的了个为是在是":
+                _core = _core[:-1]
+            if len(_core) >= 2 and _core in _org_guard_words():
                 continue
             # ≥2 汉字：挡门牌号/型号片段（「262号」「3M」），见
             # _org_fragment_chunk 同款守卫
