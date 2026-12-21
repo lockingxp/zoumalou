@@ -569,7 +569,8 @@ def _all_positions_covered(folded: str, ctx: AuditContext, key: str,
     return _fully_covered(folded, ctx, key, positions, cover)
 
 
-def find_residual_keys(folded: str, ctx: AuditContext) -> list:
+def find_residual_keys(folded: str, ctx: AuditContext,
+                       raw: str | None = None) -> list:
     """归一化产物文本里的「真残留」原文键列表（r585 共用核心）。
 
     三层判定，全部只依赖归一化文本与自检索引：
@@ -579,6 +580,15 @@ def find_residual_keys(folded: str, ctx: AuditContext) -> list:
       3. 其余照计（真残留宁可误报不可放过）。
     audit_output（产物五态自检）与 audit_verify（CLI 审计报告第一重）
     都走本函数，两条路径的命中口径永不漂移。
+
+    J1082（J-0385）：第四层「跨行拼接幻影」守卫（传 raw 时启用）——
+    normalize_for_key 去换行会把「附件4⏎02包」拼成「附件402包」，
+    共享键「402」在拼接串上命中而产物原文并无连续 402（J1082 噪声轮
+    batch-07 实证）。命中键满足下列之一才计：
+      ①出现在任一单个原文行内（连续真残留）；
+      ②等于若干连续完整行的归一拼接（跨行包裹实体——batch-02 的
+        「醴陵市/市场/监督管理局」三整行拼接为真泄漏）。
+    两者皆非＝行尾+行头的折叠幻影，剔除。raw 缺省时保持旧口径。
     """
     hits = []
     # r674（standing「蔡某」嵌「蔡某庆」收口）：needle 是更长注册键的
@@ -622,6 +632,29 @@ def find_residual_keys(folded: str, ctx: AuditContext) -> list:
         elif _fully_covered(folded, ctx, key, positions):
             continue
         hits.append(key)
+    # J1082（J-0385）：跨行拼接幻影守卫（见函数 docstring 第四层）。
+    if raw is not None and hits and "\n" in raw:
+        _nl = [normalize_for_key(_ln) for _ln in raw.splitlines()]
+        _kept = []
+        for _k in hits:
+            _real = any(_k in _ln for _ln in _nl)
+            if not _real:
+                for _i in range(len(_nl) - 1):
+                    _acc = _nl[_i]
+                    if not _acc or len(_acc) > len(_k):
+                        continue
+                    for _j in range(_i + 1, len(_nl)):
+                        _acc += _nl[_j]
+                        if _acc == _k:
+                            _real = True
+                            break
+                        if len(_acc) >= len(_k):
+                            break
+                    if _real:
+                        break
+            if _real:
+                _kept.append(_k)
+        hits = _kept
     return hits
 
 
@@ -767,7 +800,7 @@ def audit_output(dst: str, kind: str, mapping, cfg,
             "产物未抽取到文本层（可能已光栅化），自检无法判定")
 
     folded = normalize_for_key(text)
-    hits = find_residual_keys(folded, ctx)
+    hits = find_residual_keys(folded, ctx, text)
     if not hits:
         return AuditResult("pass", 0, "未发现已替换原文残留")
 
