@@ -144,6 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "auto（自适应：按本机可用提交额度与 CPU 档次在两级间选择，默认）/ "
                         "dict（仅内置词典，零依赖、常驻最小）/ "
                         "jieba（词典+jieba 分词，MIT 纯本地，识别更稳）/ "
+                        "max_recall（jieba+tagger-35m 补召；需 onnxruntime+模型，"
+                        "缺依赖时自动等效 jieba 档并打降级告警）/ "
                         "off（关闭 NER，只跑规则层）。"
                         "旧值 fast/full/onnx/thulac 自动映射到 jieba，不报错")
     r.add_argument("--use-com", action="store_true",

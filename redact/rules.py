@@ -1156,11 +1156,6 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
                     continue
                 s = e - len(_clean_addr)
                 name = _clean_addr
-            # r966 审计 P1：财经词素守卫——「或负债在活跃市」类金融文本
-            # 的 ADDRESS 前缀滑行（「活跃市」当区划后缀）。真地址不含
-            # 资产/负债/余额/人民币等财经词素，命中即拒（过度方向保守）。
-            if any(w in name for w in ("资产", "负债", "余额", "人民币")):
-                continue
             if name in JUDICIAL_STOPWORDS:
                 continue
             # 「我辖区/本辖区/该辖区」是指示代词+泛称（谓语宾语），不是可定位的
