@@ -2751,6 +2751,18 @@ class RedactionEngine:
                     continue  # 空匹配（零宽断言）跳过
                 if any(not (e0 <= cs or s0 >= ce) for cs, ce in covered):
                     continue  # 重叠让位：主路/补召优先，自定义只补漏
+                # J1042（借鉴 Presidio PatternRecognizer.context）：可选
+                # 上下文词守卫——命中处前 window 字符内须出现 context 词
+                # 才生效（substring 口径，零依赖）。缺省空=零行为变化。
+                _ctx = item.get("context") or []
+                if _ctx:
+                    _win = item.get("context_window", 40)
+                    if not isinstance(_win, int) or isinstance(_win, bool) \
+                            or not 1 <= _win <= 512:
+                        _win = 40
+                    _prefix = folded.folded[max(0, s0 - _win):s0]
+                    if not any(w in _prefix for w in _ctx):
+                        continue
                 text = folded.folded[s0:e0]
                 plain = strip_separators(text)
                 if not plain:
