@@ -658,6 +658,25 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
     if ("http" in folded or "www" in folded) and "URL" in enabled:
         for m in RE_URL.finditer(folded):
             add("URL", m, 0.90)
+        # r972 审计 P2：URL 被换行截断（「http://roadshow.\nsseinfo.com/
+        # questionCollection.do」）——folded 换行硬边界致 RE_URL 域名断开、
+        # 整条链接明文残留。仿 J761c 跨行键补召：去换行视图跑同一正则，
+        # 坐标映射回 folded，只收「原文区间含换行」的命中（连续形态主路径
+        # 已覆盖，避免重复）。URL 字符集不含换行，去换行不会越界吞中文正文。
+        if "\n" in folded:
+            _u_chars, _u_pos = [], []
+            for _i, _ch in enumerate(folded):
+                if _ch in "\r\n":
+                    continue
+                _u_chars.append(_ch)
+                _u_pos.append(_i)
+            _u_norm = "".join(_u_chars)
+            for _m in RE_URL.finditer(_u_norm):
+                _s = _u_pos[_m.start()]
+                _e = _u_pos[_m.end() - 1] + 1
+                if "\n" not in folded[_s:_e]:
+                    continue  # 连续形态主路径已收，只补跨行
+                hits.append(RuleHit("URL", _s, _e, _m.group(), 0.90))
 
     # --- IP 地址：格式合法 + 上下文词（防软件版本号 2.3.1.4 误伤）
     if has_digit and "IP_ADDR" in enabled:
