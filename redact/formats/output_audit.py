@@ -59,6 +59,10 @@ class AuditResult:
     status: str
     hits: int = 0
     note: str = ""
+    # J-0361：判定依据摘要——逐命中键的类型×判定路径计数（零原文落盘）。
+    # 例："PERSON×1 高置信；AMOUNT×2 碰撞键降级"。与「全程留痕是可采性
+    # 与免责基础」立场互补：审计不只说"命中 N 处"，还说清"为何这样判"。
+    basis: str = ""
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,8 @@ class AuditContext:
     # r585：键→包含该键的假名列表，惰性构建、跨产物共享（frozen dataclass
     # 只锁字段绑定，dict 内容可原地更新）。
     cover_cache: dict = field(default_factory=dict, compare=False)
+    # J-0361：键→类型集合，仅供 AuditResult.basis 摘要（不进报告原文）
+    key_types: dict = field(default_factory=dict, compare=False)
 
 
 def k_anonymity_audit(mapping, k: int = 5) -> dict:
@@ -180,10 +186,14 @@ def build_audit_context(mapping) -> AuditContext:
     # 等于某原文键者即视为碰撞键、降级 suspect；真残留（原文键从未作任何
     # 假名出现）不受影响，仍报 residual。护栏：只取 all_pseudos ∩ keys，
     # 不引入任何新键、不改 _fully_covered 子串口径。
+    key_types: dict[str, set[str]] = {}
     for (etype, key), value in entries.items():
         if not isinstance(key, str) or len(key) < _MIN_KEY_LEN:
             continue
         keys.add(key)
+        # J-0361：键→类型集合（同键多类型并存），仅供 basis 摘要计数，
+        # 键本身已在 keys 中，零新增原文落盘。
+        key_types.setdefault(key, set()).add(etype)
         if etype == "AMOUNT":
             amount_keys.add(key)
         if isinstance(value, str) and value:
@@ -200,6 +210,8 @@ def build_audit_context(mapping) -> AuditContext:
         collision_keys,
         frozenset(all_pseudos),
         frozenset(amount_keys),
+        key_types={key: frozenset(types)
+                   for key, types in key_types.items()},
     )
 
 
@@ -769,10 +781,32 @@ def audit_output(dst: str, kind: str, mapping, cfg,
     # 这里的键必有未被伪名覆盖的明文出现，一律按残留处理
     # （真残留宁可误报不可放过）。
     high = [key for key in hits if key not in ctx.collision_keys]
+    low = [key for key in hits if key in ctx.collision_keys]
+
+    # J-0361：判定依据摘要——只回类型名与判定路径计数，原文键绝不进
+    # 报告/日志/映射表。同键多类型时按类型分别计数（会略超 hits，
+    # 属正常口径：一个键可由多类型声明）。
+    def _basis_summary(group: list, path: str) -> str:
+        if not group:
+            return ""
+        counts: dict[str, int] = {}
+        for key in group:
+            types = ctx.key_types.get(key) or frozenset({"未标注"})
+            for etype in sorted(types):
+                counts[etype] = counts.get(etype, 0) + 1
+        detail = "；".join("%s×%d" % (t, n)
+                          for t, n in sorted(counts.items()))
+        return "%s：%s" % (path, detail)
+
+    parts = [_basis_summary(high, "高置信残留"),
+             _basis_summary(low, "碰撞键降级")]
+    basis = "；".join(p for p in parts if p)
     if high:
         # 只回数量与固定文案：原文片段绝不进入报告 / 日志 / 映射表。
         return AuditResult("residual", len(high),
-                           f"疑似残留 {len(high)} 处（仅计数，不记录原文）")
+                           f"疑似残留 {len(high)} 处（仅计数，不记录原文）",
+                           basis=basis)
     return AuditResult(
         "suspect", len(hits),
-        f"低置信疑似 {len(hits)} 处（短键 / 结构词可能误报，仅计数）")
+        f"低置信疑似 {len(hits)} 处（短键 / 结构词可能误报，仅计数）",
+        basis=basis)
