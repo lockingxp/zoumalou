@@ -1424,7 +1424,34 @@ def _dispatch(src: str, dst: str, engine, mapping, cfg, log,
             res.replaced = docx_handler.redact_docx(src, dst, engine, mapping, cfg, log)
             res.ok = True
         elif kind == "word_ole":
-            if cfg.use_com and ole_handler.try_com_convert(src, dst + ".tmp.docx", log):
+            # 2026-12-18 用户令「强制转 docx」（r976 合并轮修复：John 的
+            # pipeline 重构覆盖了本机 Linux 分支，.doc 全部卡 COM 超时）：
+            # Linux 无 COM，用 ole_to_docx 纯 Python 重建 docx 后交 docx
+            # 管线。重建成功走 docx 路径；失败才落到下方既有分支
+            # （COM/字节码等长替换）。Windows COM 路径完全不变。
+            _linux_rebuilt = False
+            if os.name != "nt":
+                from .formats import ole_to_docx
+                _tmp_rebuild = dst + ".rebuild.docx"
+                if ole_to_docx.convert(src, _tmp_rebuild, log):
+                    try:
+                        res.replaced = docx_handler.redact_docx(
+                            _tmp_rebuild, dst, engine, mapping, cfg, log)
+                        res.ok = True
+                        res.output = dst
+                        res.notes.append(
+                            "Linux 纯 Python 重建 docx 处理（文本脱敏 + 内嵌图片 OCR 涂黑）")
+                        _linux_rebuilt = True
+                    finally:
+                        try:
+                            if os.path.isfile(_tmp_rebuild):
+                                os.remove(_tmp_rebuild)
+                        except OSError as exc:
+                            res.notes.append(
+                                f"中间 docx 清理失败：{os.path.basename(_tmp_rebuild)}（{exc}）")
+            if _linux_rebuilt:
+                pass  # Linux 重建路径已完成，跳过下方 COM/字节码分支
+            elif cfg.use_com and ole_handler.try_com_convert(src, dst + ".tmp.docx", log):
                 tmp_docx = dst + ".tmp.docx"
                 tmp_out = dst + ".tmp2.docx"
                 try:
