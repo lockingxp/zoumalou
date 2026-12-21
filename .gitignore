@@ -19,3 +19,5 @@ _fast_*.log
 _full_*.log
 _j*_evil*.pdf
 _tmp_j*/
+
+_tmp_r*/
