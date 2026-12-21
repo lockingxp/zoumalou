@@ -1110,6 +1110,13 @@ class RedactionEngine:
                                 or (_rb and (_rb in rules._HF_DICT_WORDS
                                              or _rb in rules._common_words_active())):
                             continue
+                        # R970 审计：3 字候选去姓后是高频词即拒——「章股东」
+                        # (姓「章」+名「股东」) 类把高频词当人名建键（「第四章
+                        # 股东和股东会」→「第四陈 梅强和卫国华」）。只查静态
+                        # 纯叙述词表——并集含「建国/卫生」类可作名部的 HF 词，
+                        # r955 注释警示过误杀 tagger 召回（王建国/李卫生实测）。
+                        if len(text) == 3 and text[1:] in rules._ORG_COMMON_WORD_BLOCK:
+                            continue
                     # r957 审计 P1：国家/地区英文专名——「HttpClient When
                     # China Pays」的 China 单独成 ORG（tagger 标 ORG 过
                     # hygiene）；国家名非机构，与 _ORG_EN_STOP 同口径。
