@@ -432,16 +432,20 @@ def _org_list_swallow(raw_span: str) -> bool:
 
     判定基于 **folded 原文区间**（hit.text 是去换行形态，split("\n")
     永远 1 行——名单连吞在 folded 上匹配时换行被当普通字符吞进，
-    但原文区间保留换行）。≥4 行全短即名单（每行一个条目）；3 行需
-    ≥2 行以机构后缀结尾——排除财报窄列断行（「山东省国际信/托股份
-    有限公/司」后缀 0、「张家界/华天酒/店」后缀 1、「XX有限公/司」
-    2 行不触发）。
+    但原文区间保留换行）。≥4 行全短且 ≥2 行以机构后缀结尾即名单
+    （每行一个完整条目，条目自带后缀）；3 行同规——排除财报窄列断行
+    （「山东省国际信/托股份有限公/司」后缀 0、「张家界/华天酒/店」
+    后缀 1、「XX有限公/司」2 行不触发）。
+    379 合并修订（J1082×r973 冲突）：原 ≥4 行分支「全短即名单」
+    不查后缀，误杀竖排断行的单个机构名（「醴陵市/市场/监督管理
+    局/行/政/处罚决定书」7 短行 suf=1，是真机构名被 PDF 硬换行拆
+    行，非名单）——J1082 行首锚定补召依赖该形态召回。名单的每行
+    是独立完整机构（县委办/县人大办/县发改局），后缀行 ≥2 恒成立，
+    收紧后实证名单场景不受影响。
     """
     lines = raw_span.split("\n")
     if len(lines) < 3 or any(len(ln) > 10 for ln in lines):
         return False
-    if len(lines) >= 4:
-        return True
     suf = sum(1 for ln in lines if ln.endswith(_ORG_LIST_SUFFIXES))
     return suf >= 2
 
@@ -1033,9 +1037,15 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
         _org_xl_pairs = []
         if "\n" in folded:
             _org_chars, _org_pos = [], []
+            _org_ls = set()          # J1082：视图中的行首下标集
+            _pending_ls = True       # 文首/换行后首个字符是行首
             for _i, _ch in enumerate(folded):
                 if _ch in "\r\n":
+                    _pending_ls = True
                     continue
+                if _pending_ls:
+                    _org_ls.add(len(_org_chars))
+                    _pending_ls = False
                 _org_chars.append(_ch)
                 _org_pos.append(_i)
             _org_norm = "".join(_org_chars)
@@ -1043,6 +1053,25 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
                 _s0, _e0 = _m.span()
                 _s, _e = _org_pos[_s0], _org_pos[_e0 - 1] + 1
                 if "\n" not in folded[_s:_e]:
+                    continue
+                _org_xl_pairs.append((_s, _e))
+                if _post_org(_clean(folded[_s:_e])) is None:
+                    _org_xl_ends.add(_e)
+            # J1082（J-0385）：行首锚定补召——全局 finditer 的贪婪匹配
+            # 会被上一行行尾粘接污染（「…html⏎醴陵市…」视图拼成
+            # 「html醴陵市市场监督管理局」，与 URL 命中重叠被弃，内部
+            # 短匹配因 finditer 非重叠永无机会——J1082 噪声轮 batch-02
+            # 实证）。行首起步的 match 无头部污染，作为第二采集面补充；
+            # 与 finditer 命中重复的 (s,e) 去重。
+            for _ls in sorted(_org_ls):
+                _m2 = RE_ORG.match(_org_norm, _ls)
+                if not _m2:
+                    continue
+                _s0, _e0 = _m2.span()
+                _s, _e = _org_pos[_s0], _org_pos[_e0 - 1] + 1
+                if "\n" not in folded[_s:_e]:
+                    continue
+                if (_s, _e) in _org_xl_pairs:
                     continue
                 _org_xl_pairs.append((_s, _e))
                 if _post_org(_clean(folded[_s:_e])) is None:
