@@ -586,6 +586,10 @@ def _reclassify_structured(text: str) -> Optional[str]:
 # （「Kevin Pead」标题残留）。FoldedText 折叠时剥离空格（「Kevin Pead」→
 # 「KevinPead」），故正则按无空格连续 Title Case 词序列匹配（2-3 段），
 # 停用词表排除常见普通词，与 NER 候选同口径过滤。
+# r977：法律文书结构词——「第X条/款/项/章」（数字/中文数字全形态）。
+# NER tagger 偶发把条文引用标 PERSON（0.60 低置信），正则守卫整词拒。
+_RE_LAW_ARTICLE = re.compile(
+    r"第[一二三四五六七八九十百千零0-9]+[条款项章]")
 _RE_EN_PERSON = re.compile(r"(?<![a-zA-Z])[A-Z][a-z]+(?:[A-Z][a-z]+){1,2}(?![a-zA-Z])")
 _EN_PERSON_STOP = frozenset({
     "The", "A", "An", "And", "Of", "For", "In", "On", "At", "To", "With",
@@ -1122,6 +1126,15 @@ class RedactionEngine:
                     # 放大到全文（「资产」x413→＊＊，产物不可用）。整词命中
                     # 停用表即拒；合法长名（XX公司）整词不在表内不受影响。
                     _plain = strip_separators(text)
+                    # r977（R977 噪声轮审计 P2）：法律文书结构词永不建人名键
+                    # ——「第五条」被 tagger 0.60 置信度标 PERSON（条文引用
+                    # 形态「第X条/款/项/章」与人名 2-3 字形态碰撞），假名
+                    # 替换后法条引用全毁（审计实证：金融监管案卷 4 处）。
+                    # 正则守卫（数字/中文数字全形态），零误杀面（人名不含
+                    # 「第…条」形态）。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and _RE_LAW_ARTICLE.fullmatch(_plain):
+                        continue
                     if etype in ("ORG", "ADDRESS") and (
                             # R968：≥3 字用三表并集；2 字只查静态表——
                             # HF 词典含「深圳/烟台」类高频地名，2 字键
