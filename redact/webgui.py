@@ -1962,7 +1962,12 @@ class _Handler(BaseHTTPRequestHandler):
         if not tok:
             qs = parse_qs(parsed.query)
             tok = (qs.get("token") or [""])[0]
-        if not secrets.compare_digest(tok, _SESSION_TOKEN):
+        # bytes 比较：str 形态 compare_digest 要求双参 ASCII，恶意
+        # 客户端发非 ASCII 令牌头会抛 TypeError（转 bytes 免疫）。
+        # bytes 比较：str 形态 compare_digest 要求双参 ASCII，恶意
+        # 客户端发非 ASCII 令牌头会抛 TypeError（转 bytes 免疫）。
+        if not secrets.compare_digest(tok.encode("utf-8"),
+                                      _SESSION_TOKEN.encode("utf-8")):
             return False
         origin = self.headers.get("Origin", "")
         if origin:
