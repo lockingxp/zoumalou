@@ -421,6 +421,35 @@ def _org_trim_tail_start(folded: str, s: int, e: int, tail_len: int) -> int:
     return s
 
 
+_ORG_LIST_SUFFIXES = (
+    "局", "办", "委", "部", "心", "社", "馆", "校", "会", "联", "科",
+    "台", "站", "队", "所", "处", "中心", "办公室",
+)
+
+
+def _org_list_swallow(raw_span: str) -> bool:
+    """r973：导航/部门名单连吞判定（详见使用点注释）。
+
+    判定基于 **folded 原文区间**（hit.text 是去换行形态，split("\n")
+    永远 1 行——名单连吞在 folded 上匹配时换行被当普通字符吞进，
+    但原文区间保留换行）。≥4 行全短且 ≥2 行以机构后缀结尾即名单
+    （每行一个完整条目，条目自带后缀）；3 行同规——排除财报窄列断行
+    （「山东省国际信/托股份有限公/司」后缀 0、「张家界/华天酒/店」
+    后缀 1、「XX有限公/司」2 行不触发）。
+    379 合并修订（J1082×r973 冲突）：原 ≥4 行分支「全短即名单」
+    不查后缀，误杀竖排断行的单个机构名（「醴陵市/市场/监督管理
+    局/行/政/处罚决定书」7 短行 suf=1，是真机构名被 PDF 硬换行拆
+    行，非名单）——J1082 行首锚定补召依赖该形态召回。名单的每行
+    是独立完整机构（县委办/县人大办/县发改局），后缀行 ≥2 恒成立，
+    收紧后实证名单场景不受影响。
+    """
+    lines = raw_span.split("\n")
+    if len(lines) < 3 or any(len(ln) > 10 for ln in lines):
+        return False
+    suf = sum(1 for ln in lines if ln.endswith(_ORG_LIST_SUFFIXES))
+    return suf >= 2
+
+
 def match_rules(folded: str, cfg) -> List[RuleHit]:
     """
     在折叠文本上跑全部启用的规则，返回候选命中。
@@ -658,6 +687,25 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
     if ("http" in folded or "www" in folded) and "URL" in enabled:
         for m in RE_URL.finditer(folded):
             add("URL", m, 0.90)
+        # r972 审计 P2：URL 被换行截断（「http://roadshow.\nsseinfo.com/
+        # questionCollection.do」）——folded 换行硬边界致 RE_URL 域名断开、
+        # 整条链接明文残留。仿 J761c 跨行键补召：去换行视图跑同一正则，
+        # 坐标映射回 folded，只收「原文区间含换行」的命中（连续形态主路径
+        # 已覆盖，避免重复）。URL 字符集不含换行，去换行不会越界吞中文正文。
+        if "\n" in folded:
+            _u_chars, _u_pos = [], []
+            for _i, _ch in enumerate(folded):
+                if _ch in "\r\n":
+                    continue
+                _u_chars.append(_ch)
+                _u_pos.append(_i)
+            _u_norm = "".join(_u_chars)
+            for _m in RE_URL.finditer(_u_norm):
+                _s = _u_pos[_m.start()]
+                _e = _u_pos[_m.end() - 1] + 1
+                if "\n" not in folded[_s:_e]:
+                    continue  # 连续形态主路径已收，只补跨行
+                hits.append(RuleHit("URL", _s, _e, _m.group(), 0.90))
 
     # --- IP 地址：格式合法 + 上下文词（防软件版本号 2.3.1.4 误伤）
     if has_digit and "IP_ADDR" in enabled:
@@ -1286,6 +1334,44 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
             hits.append(RuleHit("ADDRESS", m.start(), m.end(),
                                 m.group(0), 0.55))
 
+    # r966 审计 P1：财经词素守卫（ADDRESS 四分支统一出口）——「或负债
+    # 在活跃市」类金融文本前缀滑行（「活跃市」当区划后缀）。真地址不含
+    # 资产/负债/余额/人民币等财经词素，命中即拒（过度方向保守）。
+    hits = [h for h in hits if not (h.type == "ADDRESS" and any(
+        w in h.text for w in ("资产", "负债", "余额", "人民币")))]
+    # r973 审计 P2（政府网站导航/部门名单实测）：RE_ORG lazy 跨行把
+    # 名单逐条连吞成一个键（「新闻中心\n领导之窗\n…\n12345政民互动」
+    # 「县委办\n县人大办\n…\n县发改局」），假名替换后整列导航全毁。
+    # 特征：≥3 行、每行 ≤10 字、≥2 行以机构后缀结尾——名单的每行是
+    # 完整机构条目（县农业农村局/县商务局）；财报表格窄列断行（「淮南
+    # 矿业（集团）有限责任\n公司」「张家界\n华天酒\n店」）行数 ≤2 或
+    # 含长行或后缀行 <2，不受影响；「XX有限公\n司」类断行不以「司」
+    # 计后缀（「公司」被切断），保留原判。
+    hits = [h for h in hits if not (
+        h.type == "ORG" and _org_list_swallow(folded[h.start:h.end]))]
+    # r973：ORG 候选首连字符（「-南漳县人民政府」——网站导航分隔符
+    # 「-->」的「-」被 lazy 左滑吞进键头），假名后残留「-」破坏排版。
+    # 首字符为连字符/箭头残片即裁到字母/汉字起（裁后不足 4 字放弃）。
+    _cleaned_hits = []
+    for h in hits:
+        if h.type == "ORG" and h.text.startswith(("-", "—", "–", ">", "→")):
+            _t = h.text.lstrip("-—–>→ ")
+            if len(_t) >= 4:
+                _off = len(h.text) - len(_t)
+                h = RuleHit(h.type, h.start + _off, h.end, _t, h.score)
+            else:
+                continue
+        _cleaned_hits.append(h)
+    hits = _cleaned_hits
+    # r973 审计 P1（执法案卷实测）：叙述虚词统一出口——「覆盖了主要
+    # 驾培市场」的 lazy 左滑从「盖」起跳（「覆」被跳过），「市场」的
+    # 「市」当区划后缀锚，_DIV_CHAIN_RE 分支产出「盖了主要驾培市」
+    # 整段（该分支无逐分支虚词守卫，1115 分支的 _ADDR_PROSE_JUNK_RE
+    # 检查覆盖不到）。统一出口与财经词素同构：真地址不含虚词；
+    # 「和平路」类含虚词真地址不收虚词字的既有口径不变。
+    hits = [h for h in hits if not (h.type == "ADDRESS"
+                                    and _ADDR_PROSE_JUNK_RE.search(h.text))]
+
     # --- 人名（形态 + 姓氏）
     if "PERSON" in enabled:
         # 机构区间整段已被 ORG 覆盖脱敏，其内部的人名片段（如「党山东」出自
@@ -1386,6 +1472,13 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
                 continue
             nick = folded[s:e]
             if nick in _NICK_STOPWORDS:
+                continue
+            # J-0352（共享池）：称谓分支首字虚词拒——伪名「宁海和」末字
+            # 「和」（连词）+ 明文「工程大学」首字「工」（工∈称谓表）拼出
+            # 「和工」命中 X称谓 形态（源中无此串，二次脱敏假阳性）。
+            # 真昵称「张工/李总/王助理」首字是姓氏，不受影响。
+            from .rules_person import _PERSON_LEAD_FUNC_CHARS
+            if nick[0] in _PERSON_LEAD_FUNC_CHARS:
                 continue
             # r953：前 2 字常用词检查只对前缀形态（老/小/晓/阿+X）生效——
             # 称谓分支「方法官」（方+法官）的前缀「方法」是高频词但整体是
@@ -2048,6 +2141,13 @@ def _tail_gate(name: str) -> bool:
         return True  # 交由 is_plausible 拒（其内部 if not core: return False）
     if core[:2] in COMPOUND_SURNAMES:
         return True
+    # R970 审计：3 字候选名部（去姓）是高频词即拒——「章股东」（姓「章」
+    # +名「股东」）把高频词当人名建键（「第四章 股东和股东会」→「第四
+    # 陈 梅强和卫国华」）。只查静态纯叙述词表（_ORG_COMMON_WORD_BLOCK）
+    # ——并集含「建国/卫生」类可作名部的 HF 词，误杀王建国/李卫生实测
+    # （r955 注释同警示）。真人名去姓后是低频字组合（述权/洪波）不受影响。
+    if len(core) == 3 and core[1:] in _ORG_COMMON_WORD_BLOCK_STATIC():
+        return False
     if (len(core) == 3 and core[0] in SURNAMES and core[1] in GIVEN_TAIL):
         return True
     # r614 审计：官方隐名形态「姓+某」「姓+某某」预筛放行（与 is_plausible
@@ -2057,6 +2157,19 @@ def _tail_gate(name: str) -> bool:
         return True
     return core[-1] in GIVEN_TAIL or core in _GIVEN_WORDS_2_SET \
         or (len(core) >= 3 and core[1:] in _GIVEN_WORDS_2_SET)
+
+
+_ORG_GUARD_PROXY_CACHE = None
+
+
+def _ORG_COMMON_WORD_BLOCK_STATIC():
+    """R970：_ORG_COMMON_WORD_BLOCK 的延迟代理（rules_patterns 反向依赖
+    rules，直接 import 会循环；调用时才取，模块级缓存）。"""
+    global _ORG_GUARD_PROXY_CACHE
+    if _ORG_GUARD_PROXY_CACHE is None:
+        from .rules_patterns import _ORG_COMMON_WORD_BLOCK
+        _ORG_GUARD_PROXY_CACHE = _ORG_COMMON_WORD_BLOCK
+    return _ORG_GUARD_PROXY_CACHE
 
 
 # r480：尾段已迁至 rules_role.py（门面末尾 re-export 避循环导入）
