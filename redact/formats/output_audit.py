@@ -786,14 +786,19 @@ def audit_output(dst: str, kind: str, mapping, cfg,
     # J-0361：判定依据摘要——只回类型名与判定路径计数，原文键绝不进
     # 报告/日志/映射表。同键多类型时按类型分别计数（会略超 hits，
     # 属正常口径：一个键可由多类型声明）。
+    # J1039：类型名转中文标签（铁律②全中文输出）——未来贯通报告时
+    # 无需再改；映射缺失时回退英文类型名，不丢判定信息。
+    from ..config import ENTITY_LABELS
+
     def _basis_summary(group: list, path: str) -> str:
         if not group:
             return ""
         counts: dict[str, int] = {}
         for key in group:
-            types = ctx.key_types.get(key) or frozenset({"未标注"})
+            types = ctx.key_types.get(key) or frozenset({""})
             for etype in sorted(types):
-                counts[etype] = counts.get(etype, 0) + 1
+                label = ENTITY_LABELS.get(etype, etype or "未标注")
+                counts[label] = counts.get(label, 0) + 1
         detail = "；".join("%s×%d" % (t, n)
                           for t, n in sorted(counts.items()))
         return "%s：%s" % (path, detail)
