@@ -213,6 +213,34 @@ def _drop_digit_addresses(spans: List[Tuple[str, int, int]],
     ]
 
 
+# J-0386：tagger 退化短 span 的类型级最小长度（其余类型不设限——
+# PERSON/ADDRESS 短实体合法，宁漏勿错）。
+_DEGENERATE_MIN_LEN = {"SECRET": 4}
+
+
+def _drop_degenerate_spans(spans: List[Tuple[str, int, int]],
+                           folded: str) -> List[Tuple[str, int, int]]:
+    """J-0386：丢弃 tagger 退化短 span（max_recall 噪声主因）。
+
+    max_recall 激活后 tagger 对短 token 产出 2-3 字 SECRET/EMAIL 退化
+    span（score 1.0，如 secret=Zx9→'Zx9'），短键入映射表后跨文件碰撞
+    产生批量伪残留（rj1081 噪声 97%→92%、rj1082 82~84%，≤2 字键 0→8）。
+    按类型加最小形态守卫：EMAIL 须含 @、URL 须含 . 或 ://、SECRET ≥4 字；
+    其余类型不设限。规则路不受影响（规则自身带格式校验）。
+    """
+    out: List[Tuple[str, int, int]] = []
+    for t, s, e in spans:
+        text = folded[s:e]
+        if t == "EMAIL" and "@" not in text:
+            continue
+        if t == "URL" and "." not in text and "://" not in text:
+            continue
+        if len(text) < _DEGENERATE_MIN_LEN.get(t, 0):
+            continue
+        out.append((t, s, e))
+    return out
+
+
 def _segments_outside(total: int,
                       exclude: Optional[Sequence[Tuple[int, int]]],
                       buffer: int = _SEG_LOOKBACK
@@ -808,5 +836,6 @@ class ZhPiiTagger:
         # 中文地址不可能全是数字，纯数字 ADDRESS 一律丢弃（规则路
         # _addr_re 需行政/街巷后缀，天然无此问题）。
         spans = _drop_digit_addresses(spans, folded)
+        spans = _drop_degenerate_spans(spans, folded)
 
         return [(t, s, e, 1.0) for t, s, e in spans]
