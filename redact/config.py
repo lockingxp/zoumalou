@@ -741,11 +741,25 @@ def load_config(path: str | None = None) -> RedactConfig:
         from .regex_guard import has_nested_repeat
         if has_nested_repeat(_pattern):
             continue
+        # J1042（借鉴 Presidio PatternRecognizer.context）：可选 context
+        # 词表——命中处前 context_window 字符内须出现其中一词才生效。
+        # 子串口径（Presidio substring 模式默认），零依赖、降误伤；
+        # 缺省空列表=零行为变化（老规则照常全量补漏）。
+        _context = _item.get("context") or []
+        if not isinstance(_context, list):
+            _context = []
+        _context = [w for w in _context if isinstance(w, str) and w][:32]
+        _window = _item.get("context_window", 40)
+        if not isinstance(_window, int) or isinstance(_window, bool) \
+                or not 1 <= _window <= 512:
+            _window = 40
         _valid_pats.append({
             "name": _name.strip(),
             "pattern": _pattern,
             "enabled": _item.get("enabled", True)
             if isinstance(_item.get("enabled", True), bool) else True,
+            "context": _context,
+            "context_window": _window,
         })
     cfg.custom_patterns = _valid_pats
     return cfg
