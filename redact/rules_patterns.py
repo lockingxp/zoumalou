@@ -1076,7 +1076,43 @@ _ORG_COMMON_WORD_BLOCK = frozenset({
     "内容", "方式", "要求", "虽然", "给予", "决定", "通过", "不得",
     "会议资料", "会议记录", "会议纪要", "会议精神", "会议内容",
     "下列", "方法", "充分利用", "屋顶",
+    # R968 审计 P0（保险/财报批次）：「摘要」被 NER 误建 ORG 键后
+    # known 召回扩散（「年度报告摘要」→「年朗州云州湾」x18）。
+    "摘要",
+    # R968：泛指机构类型词（无字号前缀，源「选择及聘任保险经纪公司或
+    # 其他中介机构」——泛指不该脱敏；带字号的「XX保险经纪公司」由
+    # RE_ORG lazy 整体匹配不受影响）。
+    "保险经纪公司",
 })
+
+# R968：NER 长 ORG 片段守卫——动词短语/叙述串整段被标 ORG（「拟提请
+# 公司」「责任人员充分行」「本事项尚需提交公司」），建键后 fragment LCS
+# 切片把假名碎片贴到正文，产物出现「董事会京州港公司股东大会」类破坏。
+# 真 ORG（≥4 字）几乎必含机构后缀；无后缀长片段即拒（2-3 字短键不受
+# 影响，「青龙山/粮库」类合法短键照常）。
+_ORG_LONG_TAIL_RE = re.compile(
+    "(?:" + _ORG_SUFFIX_RE + r")$")
+
+_ORG_GUARD_WORDS_CACHE: Optional[frozenset] = None
+
+
+def _org_guard_words() -> frozenset:
+    """R968：机构建键/known 召回的三表并集守卫（带缓存）。
+
+    R968 实证：NER 在全文上下文把「股东/人员/责任/事项」等高频双字词
+    误识别为 ORG 建键（短句探针不命中、长文本命中——jieba 分词上下文
+    敏感），known 2 字召回（r505/r506 放行）把误报放大到全文（「京州」
+    x1553）。原防线只查 _ORG_COMMON_WORD_BLOCK 静态表，词表永远追不上
+    误建键的形态；改用静态表 ∪ PERSON 跨界守卫常用词 ∪ HF 高频词典
+    三表并集——误命中词全部覆盖，合法机构专名（XX公司/青龙山）不在
+    任何表中不受影响。
+    """
+    global _ORG_GUARD_WORDS_CACHE
+    if _ORG_GUARD_WORDS_CACHE is None:
+        from .rules_person import _common_words_active, _HF_DICT_WORDS
+        _ORG_GUARD_WORDS_CACHE = (
+            _ORG_COMMON_WORD_BLOCK | _common_words_active() | _HF_DICT_WORDS)
+    return _ORG_GUARD_WORDS_CACHE
 # J955：表格转文字键值——「公司 华腾，」「就诊医院 市三院。」表格列键+
 # 空格+裸值（无后缀锚的机构简称，RE_ORG 不接）。值限 2-6 字+后界标点。
 RE_ORG_KV = re.compile(
@@ -1428,6 +1464,8 @@ __all__ = [
     "_ORG_EN_SUFFIX_RE",
     "_ORG_EN_STOP",
     "_ORG_COMMON_WORD_BLOCK",
+    "_org_guard_words",
+    "_ORG_LONG_TAIL_RE",
     "_ORG_SUFFIX_TAIL_RE",
     "_ORG_ROOM_NOISE_RE",
     "_ENTITY_PREFIX_NOISE_RE",
