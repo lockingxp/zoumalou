@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import tempfile
 import threading
 import webbrowser
@@ -412,6 +413,26 @@ PAGE = r"""<!DOCTYPE html>
 </div>
 
 <script>
+/* J-0324：本机会话令牌——服务端 launch 时生成注入，全部 /api/* 请求
+   必须携带（fetch 统一加 header；download 链接追加 query）。跨站页面
+   拿不到令牌，伪造请求一律 403。 */
+const SESSION_TOKEN = "__SESSION_TOKEN__";
+(function(){
+  if (!SESSION_TOKEN) return;
+  const _f = window.fetch;
+  window.fetch = function(url, opts){
+    opts = opts || {};
+    try {
+      const h = new Headers(opts.headers || {});
+      h.set('X-Session-Token', SESSION_TOKEN);
+      opts.headers = h;
+    } catch (e) {
+      opts.headers = Object.assign({}, opts.headers,
+                                   {'X-Session-Token': SESSION_TOKEN});
+    }
+    return _f.call(window, url, opts);
+  };
+})();
 const files = [];
 const rfiles = [];
 function tab(i){
@@ -501,7 +522,7 @@ function showResult(target, statusEl, container, data){
   if (!data.ok){ statusEl.innerHTML = '<span class="bad">失败：'+htmlEscape(data.error||'未知错误')+'</span>'; return; }
   let h = '<div class="card"><div class="stat">'+htmlEscape(data.stats||'完成')+'</div>';
   if (data.out_dir) h += '<div class="hint">本机输出目录：'+htmlEscape(data.out_dir)+'</div>';
-  h += '<a class="dl" href="'+data.download+'">下载结果 zip</a>';
+  h += '<a class="dl" href="'+data.download+(data.download.indexOf('?')>=0?'&':'?')+'token='+encodeURIComponent(SESSION_TOKEN)+'">下载结果 zip</a>';
   h += '<pre class="report">'+htmlEscape(data.report)+'</pre></div>';
   container.innerHTML = h;
 }
@@ -1913,9 +1934,42 @@ def _review_progress_restore(parts: List[Tuple[Optional[str], Optional[str], byt
 
 # ---------------------------------------------------------------- HTTP 处理
 
+# J-0324：本机会话令牌——launch 时生成（一次性、随机、不落盘不进
+# cookie），注入页面并由全部 /api/* 请求携带；跨站伪造请求拿不到令牌。
+# 未初始化（直接 import 即打请求）时 fail-closed 一律拒绝。
+_SESSION_TOKEN: Optional[str] = None
+_PAGE_SERVED: str = PAGE
+
+
+def _make_server(host: str = "127.0.0.1", port: int = 8723):
+    """创建 HTTP 服务并生成本次会话令牌（注入页面+请求校验共用）。"""
+    global _SESSION_TOKEN, _PAGE_SERVED
+    _SESSION_TOKEN = secrets.token_urlsafe(32)
+    _PAGE_SERVED = PAGE.replace("__SESSION_TOKEN__", _SESSION_TOKEN)
+    return ThreadingHTTPServer((host, port), _Handler)
+
+
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # 静默
         pass
+
+    def _auth_ok(self, parsed) -> bool:
+        """J-0324：/api/* 鉴权——header 令牌为主，download 走 query 兜底；
+        Origin 头存在且与 Host 不符即拒（同源页面不受影响）。"""
+        if not _SESSION_TOKEN:
+            return False
+        tok = self.headers.get("X-Session-Token", "")
+        if not tok:
+            qs = parse_qs(parsed.query)
+            tok = (qs.get("token") or [""])[0]
+        if not secrets.compare_digest(tok, _SESSION_TOKEN):
+            return False
+        origin = self.headers.get("Origin", "")
+        if origin:
+            expected = "http://" + (self.headers.get("Host") or "")
+            if origin != expected:
+                return False
+        return True
 
     def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
         self.send_response(code)
@@ -1941,9 +1995,14 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
-            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            self._send(200, _PAGE_SERVED.encode("utf-8"),
+                       "text/html; charset=utf-8")
             return
         if parsed.path == "/api/download":
+            # J-0324：/api/* 鉴权（download 走 query token）
+            if not self._auth_ok(parsed):
+                self._send_error(403, "会话令牌缺失或无效，请从服务首页重新进入")
+                return
             qs = parse_qs(parsed.query)
             job = (qs.get("job") or [""])[0]
             with _JOBS_LOCK:
@@ -1964,6 +2023,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        # J-0324：/api/* 鉴权前置——跨站表单 POST（multipart/text 无预检）
+        # 在 r416 去 ACAO 后响应虽不可读，但副作用仍可发生；令牌校验把
+        # 伪造请求挡在业务路由之前。
+        if not self._auth_ok(parsed):
+            self._send_error(403, "会话令牌缺失或无效，请从服务首页重新进入")
+            return
         # r417：Content-Length 解析放进 try 并设上限。原实现 int(...) 在
         # try 之外——畸形/缺失头抛 ValueError 直接炸掉连接线程；且无上限，
         # 超大上传会把整个进程读爆内存。上限 1GB（离线政务文书场景足够）。
@@ -2051,7 +2116,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def launch_web(host: str = "127.0.0.1", port: int = 8723, open_browser: bool = True) -> None:
     """启动网页服务（阻塞）。Ctrl+C 退出。"""
-    server = ThreadingHTTPServer((host, port), _Handler)
+    server = _make_server(host, port)
     url = f"http://{host}:{port}/"
     print(f"网页脱敏服务已启动：{url}")
     print("在浏览器中打开上面的地址即可拖放文件脱敏 / 还原。按 Ctrl+C 停止。")
