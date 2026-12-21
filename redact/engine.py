@@ -257,12 +257,6 @@ def _org_fragment_chunk(key: str) -> Optional[Tuple[str, int]]:
     # 字母字号（「3M」）不具字号语义，召回只会误伤同形门牌/型号。
     if sum(1 for ch in chunk if "一" <= ch <= "鿿") < 2:
         return None
-    # r966 审计 P0 防线④：chunk 本身是常用词/会计科目时不产片段索引——
-    # 「合同资产公司」剥后缀的 chunk「合同资产」恰为会计科目，其 LCS
-    # 会把正文所有「合同资产/资产负债」类词素召成假名（全文崩坏）。
-    from .rules_patterns import _ORG_COMMON_WORD_BLOCK
-    if chunk in _ORG_COMMON_WORD_BLOCK:
-        return None
     return chunk, i
 
 
@@ -1114,14 +1108,6 @@ class RedactionEngine:
                     # China Pays」的 China 单独成 ORG（tagger 标 ORG 过
                     # hygiene）；国家名非机构，与 _ORG_EN_STOP 同口径。
                     if etype == "ORG" and text in rules._ORG_EN_STOP:
-                        continue
-                    # r966 审计 P0×2：max_recall NER 把高频双字常用词/
-                    # 财经词/公文词（资产/负债/余额/公司/金额/机关…）误判
-                    # 为 ORG/ADDRESS，建键后 known 召回（2 字键放行）把误报
-                    # 放大到全文（「资产」x413→＊＊，产物不可用）。整词命中
-                    # 停用表即拒；合法长名（XX公司）整词不在表内不受影响。
-                    if etype in ("ORG", "ADDRESS") \
-                            and strip_separators(text) in rules._ORG_COMMON_WORD_BLOCK:
                         continue
                     # r782：公开人物白名单——seatbelt 标注共识排除公众人物，
                     # 防过度脱敏（名人/机构名被误脱）。
@@ -2183,7 +2169,6 @@ class RedactionEngine:
         强校验类型不在此传播。
         """
         from .rules import build_loose_pattern
-        from .rules_patterns import _ORG_COMMON_WORD_BLOCK
 
         covered = [(s.f_start, s.f_end) for s in spans]
         # r951 压测：重叠/包含查询排序加速。covered 与 spans 平行（删除
@@ -2230,12 +2215,7 @@ class RedactionEngine:
                 # _org_fragment_chunk 同款守卫）
                 and not (k[0] == "ORG"
                          and (k[1].count("(") != k[1].count(")")
-                              or k[1].count("（") != k[1].count("）")))
-                # r966 审计 P0 防线②：常用词键不召回——即使上游误建键
-                # （「资产/公司」类），known 字面召回也不得放大到全文。
-                # 建键源头已在 NER 过滤链拦截（防线①），此处兜底。
-                and not (k[0] in ("ORG", "ADDRESS")
-                         and k[1] in _ORG_COMMON_WORD_BLOCK)]
+                              or k[1].count("（") != k[1].count("）")))]
         # 长键优先：先让超长 key 占位，短键因重叠被跳过
         keys.sort(key=lambda kv: (-len(kv[0]), kv[0]))
         # r013：pattern 缓存——find 逐 run 调用本函数，大文件数千 run ×
@@ -2515,7 +2495,6 @@ class RedactionEngine:
         跨文件同源同假值。过度方向（春意类常用词恰为字号时被一并脱敏）
         是保守方向，与 under-mask 相比可接受。
         """
-        from .rules_patterns import _ORG_COMMON_WORD_BLOCK
         self._index_org_fragments(mapping)
         if not self._frag_index:
             return
@@ -2547,20 +2526,7 @@ class RedactionEngine:
                 continue
             rep = next(iter(reps))
             frag = text[a:c]
-            # r966 审计 P0 防线③：LCS 片段命中常用词停用表即跳过——
-            # chunk「合同资产」与正文「资产负债表」的公共子串「资产」
-            # 类误召（known 放大全文的第三条路径）。首/尾虚词剥离后
-            # 核心在停用表同样拦（「同资产」剥「同」=「资产」）；核心
-            # <2 字放行（「同爱」剥「同」=「爱」，真字号不误杀）。
-            if rep == frag or frag in _ORG_FRAG_BLOCK \
-                    or frag in _ORG_COMMON_WORD_BLOCK:
-                continue
-            _core = frag
-            if _core[0] in "同与及或和的了个为是在是":
-                _core = _core[1:]
-            if _core and _core[-1] in "同与及或和的了个为是在是":
-                _core = _core[:-1]
-            if len(_core) >= 2 and _core in _ORG_COMMON_WORD_BLOCK:
+            if rep == frag or frag in _ORG_FRAG_BLOCK:
                 continue
             # ≥2 汉字：挡门牌号/型号片段（「262号」「3M」），见
             # _org_fragment_chunk 同款守卫
@@ -2785,6 +2751,22 @@ class RedactionEngine:
                     continue  # 空匹配（零宽断言）跳过
                 if any(not (e0 <= cs or s0 >= ce) for cs, ce in covered):
                     continue  # 重叠让位：主路/补召优先，自定义只补漏
+                # J1042（借鉴 Presidio PatternRecognizer.context）：可选
+                # 上下文词守卫——命中处前 window 字符内须出现 context 词
+                # 才生效（substring 口径，零依赖）。缺省空=零行为变化。
+                _ctx = item.get("context") or []
+                if _ctx:
+                    _win = item.get("context_window", 40)
+                    if not isinstance(_win, int) or isinstance(_win, bool) \
+                            or not 1 <= _win <= 512:
+                        _win = 40
+                    _prefix = folded.folded[max(0, s0 - _win):s0]
+                    # J1043：context 词按原文填写（可含空格/分隔符），
+                    # 匹配在折叠文本上——须同口径归一，否则「工单 100」
+                    # 这类带空格的词永不命中。
+                    if not any(strip_separators(w) in _prefix
+                               for w in _ctx if strip_separators(w)):
+                        continue
                 text = folded.folded[s0:e0]
                 plain = strip_separators(text)
                 if not plain:

@@ -644,6 +644,7 @@ class PseudonymGenerator:
         li = [i for i, c in enumerate(plain) if c.isascii() and c.isalpha()]
         if not li:
             return self._fit("", len(plain))
+        n = len(li)
         # 人名：首字母大写其余小写；地名/机构同理
         for pos, i in enumerate(li):
             c = plain[i]
@@ -653,6 +654,7 @@ class PseudonymGenerator:
             else:
                 letter = "abcdefghijklmnopqrstuvwxyz"[_idx(pos + 7, 26)]
             out.append(letter.upper() if upper else letter)
+            last = i
         res = "".join(out)
         # 重组回原文结构（非字母位保留原文）
         rebuilt = list(plain)
