@@ -109,6 +109,14 @@ _ID_ANCHOR_RE = re.compile(
 )
 
 
+# r971 人名召回专项（政采/执法案卷法定代表人栏实证）：常用词恰好是真人名
+# 的极小白名单——「严明」（严明纪律）、「文华」（文华公司）在 COMMON_WORDS
+# 中，主路 is_plausible 按常用词守卫拒（正确——「严明纪律」不是人名）；
+# 强字段锚（法定代表人：/经营者：）语境下语义已保证人名，relax 路放行。
+# 白名单仅收审计实证的两条，不扩大 FP 面。
+_ANCHOR_COMMON_NAME_OK = frozenset({"严明", "文华"})
+
+
 def _role_anchored_name_ok(name: str, relax: bool = False) -> bool:
     """角色锚定路的放宽校验（首字豁免「万」、中字豁免「为」、3 字放开尾字）。
 
@@ -133,7 +141,8 @@ def _role_anchored_name_ok(name: str, relax: bool = False) -> bool:
         return False
     if _PERSON_BLOCK_WORDS_RE.search(name):
         return False
-    if name in _common_words_active() or name[:2] in _common_words_active():
+    if (name in _common_words_active() or name[:2] in _common_words_active()) \
+            and not (relax and name in _ANCHOR_COMMON_NAME_OK):
         return False
     if "某" in name:
         return False

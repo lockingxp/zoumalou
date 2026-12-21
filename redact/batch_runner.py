@@ -252,8 +252,10 @@ def default_batch_workers() -> int:
     # r446：内存保守档按核数降一档，而非一律 1——注释承诺的「5-8 核 1、
     # >8 核 2」才与实现一致（子代理审计发现的实现/注释不符）。
     if total_gb <= 16:
-        return 1 if cpu <= 8 else 2
-    return base
+        w = 1 if cpu <= 8 else 2
+    else:
+        w = base
+    return w
 
 
 def _input_key(inputs: Sequence[str]) -> str:
