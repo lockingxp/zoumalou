@@ -38,7 +38,7 @@ import io
 import os
 import re
 import zipfile
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from lxml import etree
 

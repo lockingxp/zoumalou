@@ -1,100 +1,199 @@
 # -*- coding: utf-8 -*-
-"""正则超时防护代理（J-0359 / J995 工程线引入，v1.0.351 检测线按 J995 设计要点重实现）。
+"""J995（J-0359）：正则超时防护代理层。
 
-背景：Presidio 源码借鉴（pattern_recognizer finditer(timeout=60s)，TimeoutError
-捕获后跳过该 pattern 不中断）。既有正则集经 J994 风险扫描零已知暴露，本模块
-价值在**运行时兜底**——未来新增正则的自动闸门，替代人工评审。
+背景（J994 竞品借鉴 Presidio）：pattern_recognizer 用 regex 模块
+finditer(timeout=60s)，TimeoutError 捕获后跳过该 pattern 不中断分析。
+走马楼 234 条正则此前无运行时超时兜底，案卷超长文本（10MB+）遇
+catastrophic backtracking 会挂死整个脱敏流程。
 
-设计（J995 轮实测踩坑已内化）：
-- regex 库编译（与标准 re 高度兼容）；regex 缺失降级标准 re（功能等价，无 timeout）。
-- finditer/findall/search/match/fullmatch/sub/subn 全部自动带 timeout=60s；
-  超时记 warning 返回空结果（finditer 空列表、search None、sub 原串），流程继续。
-- regex 的 finditer 返回惰性迭代器，超时异常在迭代期抛出——try/except 必须
-  包住 list() 物化，不能只包调用。
-- sub(repl, string) 与 finditer(string) 参数序相反，包装须显式按名传递。
-- regex 引擎 Pattern.__module__ 为 '_regex' 非 'regex'，判别不能看模块名。
-- flags 常量与未覆盖 API 经 PEP 562 __getattr__ 透传（IGNORECASE/MULTILINE/
-  DOTALL/UNICODE/VERBOSE/escape/error/...）。
+设计：
+- regex 库可用时，编译走 regex（与标准 re 高度兼容，超集），所有
+  扫描/替换调用自动带 timeout=TIMEOUT_SECONDS；超时记 warning 并返回
+  空结果（finditer→空迭代、search/match→None、findall→[]、sub→原串），
+  流程继续。
+- regex 不可用时降级标准 re（无超时，功能等价）。
+- 模块级 re 常量（I/S/M/U/X/A…）与未覆盖 API 经 PEP 562 __getattr__
+  透传标准 re。
+
+使用：`from . import rx as re`（替代 `import re`），调用点零改动。
 """
-
 from __future__ import annotations
 
 import logging
-from typing import Any
+import re as _re
 
-_logger = logging.getLogger(__name__)
+try:
+    import regex as _rx
+except ImportError:  # 防御：产品依赖纪律要求 regex 必装，此处仅保底
+    _rx = None
 
-_TIMEOUT_SECONDS = 60.0
+TIMEOUT_SECONDS = 60.0
 
-try:  # regex 缺失降级标准 re（J995：功能等价）
-    import regex as _engine
+_LOG = logging.getLogger(__name__)
 
-    _HAS_REGEX = True
-except ImportError:  # pragma: no cover - 降级路径
-    import re as _engine
-
-    _HAS_REGEX = False
-
-
-def _timed_out(exc: BaseException) -> bool:
-    """判别是否 timeout 类异常（regex.TimeoutError 与标准 re 无此类型）。"""
-    return exc.__class__.__name__ in ("TimeoutError", "timeout") or "timed out" in str(exc).lower()
+# regex 编译产物的判别（regex 引擎 Pattern.__module__ 为 '_regex'；
+# 降级时 _cp 是 re.Pattern，无 timeout 能力）
+_REGEX_MODULES = ("regex", "_regex") if _rx is not None else ()
 
 
-def _run_timeout(fn, *args, default, **kwargs):
-    """执行 fn；timeout 异常记 warning 返回 default，其余异常原样抛。"""
-    try:
-        return fn(*args, **kwargs)
-    except Exception as exc:  # noqa: BLE001 - 兜底层须接住一切再分流
-        if _timed_out(exc):
-            _logger.warning("rx 正则超时（%.0fs），跳过该 pattern：%.80s", _TIMEOUT_SECONDS, exc)
-            return default
-        raise
+def _raw_compile(pattern, flags=0):
+    """编译为 regex 引擎 Pattern；失败时降级标准 re。"""
+    if _rx is not None:
+        try:
+            return _rx.compile(pattern, flags)
+        except Exception:  # noqa: BLE001 罕见语法差异，降级保功能
+            _LOG.debug("regex 编译降级标准 re：%r", pattern[:80])
+    return _re.compile(pattern, flags)
 
 
-# --- flags 与简单 API：优先引擎本体（regex 与 re 的常量语义一致） ---
+class _TimeoutPattern:
+    """带超时兜底的 Pattern 代理。
 
-IGNORECASE = _engine.IGNORECASE
-# re.I 标准别名，保持兼容透传
-I = _engine.I  # noqa: E741
-MULTILINE = _engine.MULTILINE
-M = _engine.M
-DOTALL = _engine.DOTALL
-S = _engine.S
-UNICODE = _engine.UNICODE
-U = _engine.U
-VERBOSE = _engine.VERBOSE
-X = _engine.X
-ASCII = getattr(_engine, "ASCII", 256)
-A = getattr(_engine, "A", 256)
-LOCALE = getattr(_engine, "LOCALE", 0)
-L = getattr(_engine, "L", 0)
-TEMPLATE = getattr(_engine, "TEMPLATE", 0)
-T = getattr(_engine, "T", 0)
-DEBUG = getattr(_engine, "DEBUG", 0)
+    finditer/findall/sub/search/match/fullmatch 统一走超时包装；
+    split 与属性经 __getattr__ 透传。
+    """
 
-error = _engine.error
-escape = _engine.escape
-purge = getattr(_engine, "purge", lambda: None)
+    __slots__ = ("_cp", "_rx_ok")
+
+    def __init__(self, cp):
+        self._cp = cp
+        # 构造时预判引擎（regex 引擎 Pattern.__module__ 为 '_regex'），
+        # 热路径免每调用类型检查
+        self._rx_ok = bool(_REGEX_MODULES) and type(cp).__module__ in _REGEX_MODULES
+
+    # ---- 常用属性透传（热路径免 __getattr__）----
+    @property
+    def pattern(self):
+        return self._cp.pattern
+
+    @property
+    def flags(self):
+        return self._cp.flags
+
+    @property
+    def groups(self):
+        return self._cp.groups
+
+    @property
+    def groupindex(self):
+        return self._cp.groupindex
+
+    def __getattr__(self, name):
+        return getattr(self._cp, name)
+
+    def __repr__(self):
+        return "rx(%r)" % (self._cp.pattern,)
+
+    def __eq__(self, other):
+        if isinstance(other, _TimeoutPattern):
+            return self._cp == other._cp
+        return self._cp == other
+
+    def __hash__(self):
+        return hash(self._cp)
+
+    # ---- 超时包装的扫描/替换（性能：构造时预判引擎，热路径免类型检查；
+    #      finditer 用 C 层 list() 物化捕获迭代期超时，免生成器逐项开销）----
+    def finditer(self, string, *args, **kwargs):
+        if self._rx_ok:
+            kwargs.setdefault("timeout", TIMEOUT_SECONDS)
+            try:
+                return list(self._cp.finditer(string, *args, **kwargs))
+            except TimeoutError:
+                return _timeout_log(self._cp) or []
+        return self._cp.finditer(string, *args, **kwargs)
+
+    def findall(self, string, *args, **kwargs):
+        if self._rx_ok:
+            kwargs.setdefault("timeout", TIMEOUT_SECONDS)
+            try:
+                return self._cp.findall(string, *args, **kwargs)
+            except TimeoutError:
+                return _timeout_log(self._cp) or []
+        return self._cp.findall(string, *args, **kwargs)
+
+    def search(self, string, *args, **kwargs):
+        if self._rx_ok:
+            kwargs.setdefault("timeout", TIMEOUT_SECONDS)
+            try:
+                return self._cp.search(string, *args, **kwargs)
+            except TimeoutError:
+                return _timeout_log(self._cp)
+        return self._cp.search(string, *args, **kwargs)
+
+    def match(self, string, *args, **kwargs):
+        if self._rx_ok:
+            kwargs.setdefault("timeout", TIMEOUT_SECONDS)
+            try:
+                return self._cp.match(string, *args, **kwargs)
+            except TimeoutError:
+                return _timeout_log(self._cp)
+        return self._cp.match(string, *args, **kwargs)
+
+    def fullmatch(self, string, *args, **kwargs):
+        if self._rx_ok:
+            kwargs.setdefault("timeout", TIMEOUT_SECONDS)
+            try:
+                return self._cp.fullmatch(string, *args, **kwargs)
+            except TimeoutError:
+                return _timeout_log(self._cp)
+        return self._cp.fullmatch(string, *args, **kwargs)
+
+    def sub(self, repl, string, *args, **kwargs):
+        # sub 签名是 sub(repl, string, ...)——repl 在 string 前，
+        # 与 finditer/search 的 (string, ...) 相反（J995 踩坑）
+        if self._rx_ok:
+            kwargs.setdefault("timeout", TIMEOUT_SECONDS)
+            try:
+                return self._cp.sub(repl, string, *args, **kwargs)
+            except TimeoutError:
+                return _timeout_log(self._cp) or string
+        return self._cp.sub(repl, string, *args, **kwargs)
+
+    def subn(self, repl, string, *args, **kwargs):
+        if self._rx_ok:
+            kwargs.setdefault("timeout", TIMEOUT_SECONDS)
+            try:
+                return self._cp.subn(repl, string, *args, **kwargs)
+            except TimeoutError:
+                return _timeout_log(self._cp) or (string, 0)
+        return self._cp.subn(repl, string, *args, **kwargs)
+
+
+def _timeout_log(cp):
+    """超时日志；返回 None 供调用方按需换成空结果。"""
+    _LOG.warning(
+        "正则超时（%.0fs，已跳过）：%s", TIMEOUT_SECONDS,
+        str(getattr(cp, "pattern", "?"))[:80],
+    )
+    return None
+
+
+# ---- 512 编译缓存（R976 口径：regex 引擎无内部缓存，无缓存=每次调用
+#      重编译约 10µs，内联串模式热路径较标准 re 慢一个数量级）。
+#      语义对齐 CPython re._cache：满 512 整表清除；缓存的是无状态代理
+#      _TimeoutPattern（只读透传，共享安全）。
+_COMPILE_CACHE: dict = {}
+_COMPILE_CACHE_MAX = 512
 
 
 def compile(pattern, flags=0):
-    # 编译缓存（标准 re 同款 _cache 机制，512 上限）——热路径
-    # rules/rules_patterns 每个文本位置都调 finditer，无缓存会反复重编译。
     key = (pattern, flags)
-    compiled = _cache.get(key)
-    if compiled is None:
-        compiled = Pattern(pattern, flags)
-        if len(_cache) >= _CACHE_SIZE:
-            _cache.clear()
-        _cache[key] = compiled
-    return compiled
+    cp = _COMPILE_CACHE.get(key)
+    if cp is None:
+        cp = _TimeoutPattern(_raw_compile(pattern, flags))
+        if len(_COMPILE_CACHE) >= _COMPILE_CACHE_MAX:
+            _COMPILE_CACHE.clear()
+        _COMPILE_CACHE[key] = cp
+    return cp
 
 
-_CACHE_SIZE = 512
-_cache: dict = {}
+def purge():
+    _COMPILE_CACHE.clear()
+    _re.purge()
 
 
+# 模块级便捷函数（全串扫描同样有回溯风险，统一走超时代理）
 def search(pattern, string, flags=0):
     return compile(pattern, flags).search(string)
 
@@ -105,10 +204,6 @@ def match(pattern, string, flags=0):
 
 def fullmatch(pattern, string, flags=0):
     return compile(pattern, flags).fullmatch(string)
-
-
-def split(pattern, string, maxsplit=0, flags=0):
-    return compile(pattern, flags).split(string, maxsplit)
 
 
 def findall(pattern, string, flags=0):
@@ -123,104 +218,15 @@ def sub(pattern, repl, string, count=0, flags=0):
     return compile(pattern, flags).sub(repl, string, count)
 
 
-def subn(pattern, repl, string, count=0, flags=0):
-    return compile(pattern, flags).subn(repl, string, count)
+def split(pattern, string, maxsplit=0, flags=0):
+    return compile(pattern, flags).split(string, maxsplit)
 
 
-class Pattern:
-    """编译态 pattern：构造时预判引擎，调用时 C 层 list 物化捕获超时。"""
-
-    __slots__ = ("_pattern", "_flags", "_compiled", "_is_regex")
-
-    def __init__(self, pattern, flags=0):
-        self._pattern = pattern
-        self._flags = flags
-        self._compiled = _engine.compile(pattern, flags)
-        # J995 踩坑①：regex 引擎 Pattern.__module__ 为 '_regex' 非 'regex'，
-        # 判别用引擎开关而非模块名——判错会降级无 timeout 调用，回溯炸弹卡死进程。
-        self._is_regex = _HAS_REGEX
-
-    @property
-    def pattern(self):
-        return self._pattern
-
-    @property
-    def flags(self):
-        return self._flags
-
-    @property
-    def groups(self):
-        return self._compiled.groups
-
-    @property
-    def groupindex(self):
-        return self._compiled.groupindex
-
-    def _materialize(self, iterator):
-        # J995 踩坑②：regex 的 finditer 返回惰性迭代器，超时异常在迭代期
-        # （list()）抛出——try/except 只包调用不包迭代，改 C 层 list() 物化捕获。
-        return _run_timeout(list, iterator, default=[])
-
-    def search(self, string, pos=0, endpos=None):
-        if self._is_regex:
-            if endpos is None:
-                return _run_timeout(self._compiled.search, string, pos, default=None)
-            return _run_timeout(self._compiled.search, string, pos, endpos, default=None)
-        return _run_timeout(self._compiled.search, string, default=None)
-
-    def match(self, string, pos=0, endpos=None):
-        if self._is_regex:
-            if endpos is None:
-                return _run_timeout(self._compiled.match, string, pos, default=None)
-            return _run_timeout(self._compiled.match, string, pos, endpos, default=None)
-        return _run_timeout(self._compiled.match, string, default=None)
-
-    def fullmatch(self, string, pos=0, endpos=None):
-        if self._is_regex:
-            if endpos is None:
-                return _run_timeout(self._compiled.fullmatch, string, pos, default=None)
-            return _run_timeout(self._compiled.fullmatch, string, pos, endpos, default=None)
-        return _run_timeout(self._compiled.fullmatch, string, default=None)
-
-    def finditer(self, string, pos=0, endpos=None):
-        if self._is_regex:
-            if endpos is None:
-                return self._materialize(self._compiled.finditer(string, pos))
-            return self._materialize(self._compiled.finditer(string, pos, endpos))
-        return self._materialize(self._compiled.finditer(string))
-
-    def findall(self, string, pos=0, endpos=None):
-        if self._is_regex:
-            if endpos is None:
-                return _run_timeout(self._compiled.findall, string, pos, default=[])
-            return _run_timeout(self._compiled.findall, string, pos, endpos, default=[])
-        return _run_timeout(self._compiled.findall, string, default=[])
-
-    def split(self, string, maxsplit=0):
-        return _run_timeout(self._compiled.split, string, maxsplit, default=[])
-
-    def sub(self, repl, string, count=0):
-        # J995 踩坑③：sub(repl, string) 与 finditer(string) 参数序相反，
-        # 包装曾把 string 传到 repl 位致 sub 全线剥空（ORG 泄漏 24→64 事故）。
-        # 显式按名传递防错位；超时返回原串（流程继续）。
-        return _run_timeout(self._compiled.sub, repl, string, count, default=string)
-
-    def subn(self, repl, string, count=0):
-        default = (string, 0)
-        return _run_timeout(self._compiled.subn, repl, string, count, default=default)
-
-    def __repr__(self):  # pragma: no cover - 调试辅助
-        return f"rx.compile({self._pattern!r}, {self._flags!r})"
+# flags 常量与其余 API 透传标准 re（PEP 562）
+globals().update(
+    {k: v for k, v in vars(_re).items() if k.isupper() or k in ("Pattern",)}
+)
 
 
-# PEP 562：未覆盖 API（Scanner、Match 等）透传引擎本体。
-def __getattr__(name: str) -> Any:
-    return getattr(_engine, name)
-
-
-__all__ = [
-    "compile", "search", "match", "fullmatch", "split", "findall", "finditer",
-    "sub", "subn", "escape", "purge", "error", "Pattern",
-    "IGNORECASE", "I", "MULTILINE", "M", "DOTALL", "S", "UNICODE", "U",
-    "VERBOSE", "X", "ASCII", "A", "LOCALE", "L", "TEMPLATE", "T", "DEBUG",
-]
+def __getattr__(name):
+    return getattr(_re, name)
