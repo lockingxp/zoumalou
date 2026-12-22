@@ -496,6 +496,11 @@ class PseudonymGenerator:
         # 在同批内无论被哪个类型检出、检出几次，都返回同一个假名（跳过
         # _used 撞车重试），兑现「同批次内同原文同假名」承诺。
         self._geo_by_plain: dict = {}
+        # J1105（J-0390 方案 B）：ORG 归一 core→假名缓存——同 core 不同
+        # 后缀形态（全称/去后缀简称/异后缀）共享 core 假名，后缀按原
+        # plain 拼装。与 _geo_by_plain 分离（缓存值语义不同：前者等长
+        # core、后者等长 plain）。
+        self._org_by_core: dict = {}
         # J-0331（r940）：日期统一偏移天数。0 = 关闭（默认，逐日期独立漂移）；
         # 非 0 = 同批所有日期平移同一 N 天（N 由 engine 从 session_salt 确定性
         # 派生，批内/跨分片一致）。批内时间线间隔保留，抗链接性让渡见 config。
@@ -520,17 +525,41 @@ class PseudonymGenerator:
                 and sum(c.isascii() and c.isalpha() for c in plain) * 2 > len(plain)):
             return self._latin_pseudonym(entity_type, plain, seq)
         geo = entity_type in ("ADDRESS", "ORG")
-        # J-0330：geo 类同文同值——缓存命中直接返回（同文第二次检出不再
-        # 走生成/撞车重试，杜绝「谁先用谁定值」的跨类型漂移）。
-        if geo:
+        # J1105（J-0390 方案 B 最小版）：**有企业后缀可剥**（core != plain）
+        # 的 ORG 走 core 归一——同 core 异后缀形态（「远帆新材料有限公司」
+        # vs「远帆新材料股份公司」）同假名，后缀按原 plain 保留（core
+        # 假名等长 core + 后缀原样 = 等长 plain，无需 _fit）。其余形态
+        # （无后缀的纯字号/机构/区划/居委会）保持 J-0330 原路径
+        # （_geo_unified+plain 缓存）——「同文两类型同值」承诺逐字节保持
+        # （光明居委会/蓬莱区类真实并存形态不因归一分裂）；无后缀简称的
+        # 归一属检测层机制（J-0391 名单层方向），不属本最小版。digest
+        # 基线随本轮重设（企业形态 ORG 假名值全变）。
+        org_core = _org_core(plain) if entity_type == "ORG" else ""
+        # r62 门控：plain 整串即结构词（「农民专业合作社」类）→ 不归一，
+        # 走原路径兜底整串某化（防原文泄露的 r62 语义完整保持——此类
+        # plain 剥后缀后 core 只剩行业/类别成分，当字号换名会破坏 r62
+        # 「全结构词整串某化」锁值）。
+        org_norm = (entity_type == "ORG" and org_core != plain
+                    and not _ORG_FORM_RE.fullmatch(plain))
+        if org_norm:
+            cached = self._org_by_core.get(org_core)
+            if cached is not None:
+                return cached + plain[len(org_core):]
+        elif geo:
             cached = self._geo_by_plain.get(plain)
             if cached is not None:
                 return cached
         for attempt in range(12):
-            value = (self._build(entity_type, plain, seq + attempt * 17,
-                                 variant=attempt) if geo
-                     else self._build(entity_type, plain, seq + attempt * 17,
-                                      category=category))
+            if org_norm:
+                value = (self._build_org_core(org_core, seq + attempt * 17,
+                                              variant=attempt)
+                         + plain[len(org_core):])
+            else:
+                value = (self._build(entity_type, plain, seq + attempt * 17,
+                                     variant=attempt) if geo
+                         else self._build(entity_type, plain,
+                                          seq + attempt * 17,
+                                          category=category))
             if len(value) != len(plain) and not (
                     entity_type == "DATE" and self.date_shift_days):
                 # J-0331：统一偏移模式下 DATE 允许自然变宽（月日进位，如
@@ -543,10 +572,16 @@ class PseudonymGenerator:
                 continue
             if value not in self._used and value != plain:
                 self._used.add(value)
-                if geo:
+                if org_norm:
+                    self._org_by_core[org_core] = value[:len(org_core)]
+                elif geo:
                     self._geo_by_plain[plain] = value
                 return value
         # 兜底：全掩码，绝不留原文
+        if org_norm:
+            fb = self._fit("", len(org_core))
+            self._org_by_core[org_core] = fb
+            return fb + plain[len(org_core):]
         if geo:
             self._geo_by_plain[plain] = self._fit("", len(plain))
         return self._fit("", len(plain))
@@ -1102,6 +1137,25 @@ class PseudonymGenerator:
                 out.append(chr(ord("a") + (seq + i) % 26))
         return "".join(out)
 
+    def _build_org_core(self, core: str, seq: int, variant: int = 0) -> str:
+        """J1105（J-0390 方案 B）：归一 core 的机构口径假名派生。
+
+        与 _geo_unified 机构分支同款判定（core 已剥企业后缀，不含结构词，
+        但可含省/市字与行业词）：无省/市字走 r015 别名+行业词保留，
+        有省/市字走 r390 省市虚构地名。variant>0（撞车重试）改用别名
+        风格真正改值（r007/r395）。返回值等长 core（_mask_structure_geo
+        等长保证），调用方拼装原 plain 后缀。
+        """
+        alias_content = "省" not in core and "市" not in core
+        if variant:
+            alt = _mask_structure_geo(core, variant, alias_content=True,
+                                      industry_keep=True)
+            if alt != core:
+                return alt
+        return _mask_structure_geo(core, variant,
+                                   alias_content=alias_content,
+                                   industry_keep=True)
+
     def _geo_unified(self, plain: str, variant: int = 0) -> str:
         """J-0330（r942）：ADDRESS/ORG 统一 geo 假名——假名由 plain 决定，
         与检出类型完全无关（同文同值，配合 _geo_by_plain 缓存兑现
@@ -1392,6 +1446,54 @@ _ORG_FORM_RE = re.compile(
 # 门牌形态优先：含「数字+门牌尾」即地址口径——「文化东街56号院」的「院」
 # 撞机构类型词（医院/法院的「院」），门牌语境下须按地址口径脱「文化」。
 _DOORPLATE_RE = re.compile(r"\d+\s*(?:号|栋|幢|单元|室|楼|层|户|院|排|间)")
+
+# J1105（J-0339 方案 B）：企业组织形式后缀——ORG 假名层后缀剥离归一用。
+# 只取 ORG_SUFFIXES 的**企业法人组织形式**子集（公司/合作社两族）；
+# 「局/院/所/中心/大队」等机构类型词**不剥**——那是机构身份成分
+# （公安局≠教育局），剥掉会把不同机构归一成同一假名（混同缺陷，
+# 元典归一守卫 J-0395 同款负例口径）。迭代剥离（「XX股份有限责任公司」
+# 先剥「有限责任公司」再剥可能的前缀形态），最长优先。
+_ORG_CORP_SUFFIXES = (
+    "农民专业合作社联合社", "农业专业合作社", "种植专业合作社",
+    "养殖专业合作社", "农机专业合作社", "畜牧专业合作社",
+    "专业合作社联合社", "农民专业合作社", "专业合作社",
+    "股份合作公司", "有限责任公司", "股份有限公司", "有限公司",
+    "集团公司", "公司", "合作社", "联合社",
+    # 「股份公司」不在 ORG_SUFFIXES（该表走结构词保留口径），但它是
+    # 常见企业形态——不收进清单则「XX股份公司」先剥「公司」残留「股份」
+    # （迭代剥离中间态），与「XX股份有限公司」的 core 不一致。
+    "股份公司",
+    # 「股份」「集团」单字尾形态（「远帆股份」「远帆集团」是「股份有限
+    # 公司」「集团有限公司」的口语简称）——收进清单让迭代剥离归一到
+    # 同一 core（「远帆股份有限公司」→「远帆股份」→「远帆」）。
+    "股份", "集团",
+)
+_ORG_CORP_SUFFIXES_SORTED = sorted(_ORG_CORP_SUFFIXES, key=len, reverse=True)
+
+
+def _org_core(plain: str) -> str:
+    """J-0390 方案 B：ORG 假名层后缀剥离归一——返回归一 core。
+
+    剥离清单见 _ORG_CORP_SUFFIXES（仅企业组织形式）。门控：
+    中文 core≥2、英文 core≥5（ASCII 字母占比过半按英文语源，
+    与 generate 的 r783 拉丁判定同款）；不满足或无后缀可剥时
+    返回原串（不归一）。迭代剥离覆盖「XX股份有限责任公司」类
+    双层形态。core 与 plain 相同（无可剥后缀）时调用方按原
+    plain 路径走，行为与 J-0330 逐字节一致。
+    """
+    is_latin = (sum(c.isascii() and c.isalpha() for c in plain) * 2
+                > len(plain))
+    min_len = 5 if is_latin else 2
+    core = plain
+    changed = True
+    while changed:
+        changed = False
+        for suf in _ORG_CORP_SUFFIXES_SORTED:
+            if core.endswith(suf) and len(core) - len(suf) >= min_len:
+                core = core[:-len(suf)]
+                changed = True
+                break
+    return core
 
 # 按长度降序排列：`|`  Alternation 在每一匹配位置先试长的，
 # 保证「工业园区」先于「区」、「市政府」先于「市」。
