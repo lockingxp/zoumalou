@@ -525,6 +525,13 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
                 and masked[i:i + 2] not in _hf_ok:
             i += 1
             continue
+        # r1096（J1096 fix_residual）：「某X某Y」模板跨词切片守卫——
+        # 「某路某号」的「路某」、「某某公司」的「司某」（X∈姓表、
+        # 某∈名尾表）是模板切片非人名：候选末字为某且前邻字亦为某。
+        # 真人名 X某（司法匿名形态）独立出现，前邻为某的语形不存在。
+        if i > 0 and masked[i - 1] == "某" and masked[i + 1:i + 2] == "某":
+            i += 1
+            continue
         matched = False
         # 由长到短尝试，优先取最长的合理解
         for length in range(min(4, n - i), 1, -1):
