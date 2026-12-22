@@ -186,10 +186,10 @@ def _page_image_coverage(fpage) -> float:
             if obj.type != FPDF_PAGEOBJ_IMAGE:
                 continue
             try:
-                l, b, r, t = obj.get_bounds()
+                x0, b, r, t = obj.get_bounds()
             except Exception:
                 continue
-            area = max(0.0, r - l) * max(0.0, t - b)
+            area = max(0.0, r - x0) * max(0.0, t - b)
             best = max(best, area / (pw * ph))
         return best
     except Exception:
