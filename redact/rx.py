@@ -169,11 +169,27 @@ def _timeout_log(cp):
     return None
 
 
+# ---- 512 编译缓存（R976 口径：regex 引擎无内部缓存，无缓存=每次调用
+#      重编译约 10µs，内联串模式热路径较标准 re 慢一个数量级）。
+#      语义对齐 CPython re._cache：满 512 整表清除；缓存的是无状态代理
+#      _TimeoutPattern（只读透传，共享安全）。
+_COMPILE_CACHE: dict = {}
+_COMPILE_CACHE_MAX = 512
+
+
 def compile(pattern, flags=0):
-    return _TimeoutPattern(_raw_compile(pattern, flags))
+    key = (pattern, flags)
+    cp = _COMPILE_CACHE.get(key)
+    if cp is None:
+        cp = _TimeoutPattern(_raw_compile(pattern, flags))
+        if len(_COMPILE_CACHE) >= _COMPILE_CACHE_MAX:
+            _COMPILE_CACHE.clear()
+        _COMPILE_CACHE[key] = cp
+    return cp
 
 
 def purge():
+    _COMPILE_CACHE.clear()
     _re.purge()
 
 
