@@ -91,12 +91,19 @@ CVE_BASELINES = (
         "GHSA-fgw3-2p4p-p68m，Chrome 157.0.8103.38 修复）；"
         "升级 pypdfium2 ≥5.15.2(实测内嵌 8149，5.15.1 已上游撤回) 或离线升级包可关闭",
     ),
+    CveBaseline(
+        "CVE-2026-147964", 8154,
+        "随包 ≤8153 未含修复（PDFium UAF CWE-416，CVSS 8.8，"
+        "Chrome 159.0.8154.58 修复，2026-12-09 发布，issues.chromium.org/575091549）；"
+        "升级 pypdfium2 ≥5.16.0(实测内嵌 8216，2026-12-21 发布) 可关闭；"
+        "本工具沙箱内渲染、不加载远程内容，处理外部交换来的 PDF 前保持警惕",
+    ),
 )
 
 # 向后兼容别名（旧外部引用 / 测试可能用到，指向首个 CVE 的基线）。
 CVE_ID = CVE_BASELINES[0].cve_id
 CVE_FIX_FIRST_BUILD = CVE_BASELINES[0].fix_first_build
-OFFLINE_UPGRADE_HINT = "pypdfium2 ≥5.15.2（实测内嵌 8149，含 110155+118345+113022+121113 修复；5.15.1 已上游撤回）离线升级包"
+OFFLINE_UPGRADE_HINT = "pypdfium2 ≥5.16.0（实测内嵌 8216，含 110155+118345+113022+121113+147964 修复；5.15.1 已上游撤回）离线升级包"
 
 # 已知合法的 PDFium 源构建 origin 标记（启发式，非安全硬闸门）。
 # 真实随包 version.json 的 origin 字段形如 "sourcebuild-toolchained"；

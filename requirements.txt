@@ -4,10 +4,10 @@ lxml>=4.9.0              # docx/xlsx 的 XML 处理，保留原格式
 openpyxl>=3.1.0          # xlsx 单元格定位辅助
 olefile>=0.47            # OLE2 .doc/.wps 容器解析（Linux 纯 Python 重建 docx 用，BSD，114KB 纯 Python）
 # PDF
-# 安全下限：pypdfium2>=5.15.2（内嵌 PDFium 8149，关闭 CVE-2026-110155/118345/113022/121113 四条 CVSS 8.8 漏洞；
-# 注意 5.15.1 已被上游撤回（退出时对象释放 bug），5.15.2 内嵌同一 build 8149 且未被撤回，故下限取 5.15.2）。
-# 5.14.0/build 8076 及更早均受影响，见 redact/dep_audit.py。本机开发环境与冻结 dist 已升级到 5.15.2（build 8149），四条 CVE 已关闭。
-pypdfium2>=5.15.2        # PDF 文字坐标提取 + 扫描页渲染（BSD-3，避开 AGPL 的 PyMuPDF）；5.15.1 已撤回，用 5.15.2 同档修复
+# 安全下限：pypdfium2>=5.16.0（内嵌 PDFium 8216——跨 Chrome 159 构建，含 CVE-2026-147964 修复；
+# 5.15.2/build 8149 关闭 CVE-2026-110155/118345/113022/121113 四条 CVSS 8.8，5.16.0 延续并跟进 147964）。
+# 5.15.1 已被上游撤回（退出时对象释放 bug），勿用。见 redact/dep_audit.py。
+pypdfium2>=5.16.0        # PDF 文字坐标提取 + 扫描页渲染（BSD-3，避开 AGPL 的 PyMuPDF）；PDFium 8216（2026-12-21 发布）
 # 安全下限：pypdf>=6.21.4。本工具解析外部交换来的不可信 PDF，pypdf 历史 DoS 类
 # CVE 集中在 6.14.0~6.21.4 之间修复，截至 2026-12-09 核实到的集群（编号均取自
 # 红帽/NVD/GHSA 官方公告，非内部追踪号）：
