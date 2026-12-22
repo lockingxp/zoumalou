@@ -627,6 +627,16 @@ def find_residual_keys(folded: str, ctx: AuditContext,
             if cover is None:
                 # r969：首个非碰撞键触发构建，全循环共享
                 cover = _pseudo_cover_map(folded, ctx)
+            # r1096（J1096 fix_residual）：掩码边界守卫——命中区间与任一
+            # 假名覆盖区间重叠者不计。真残留由纯原文字符组成（假名区间
+            # 内是假值字符）；「位于+某某路某号」的「于某」类跨边界命中
+            # 必含假名字符，是拼接幻影非泄漏（rj1095 batch-01 实证：
+            # 键「于某」误报于地址掩码「某某路某号」+ 前字「位于」的于）。
+            # 碰撞键不走此过滤（r755 降级 suspect 路径保留）。
+            positions = [p for p in positions
+                         if 1 not in cover[p:p + len(key)]]
+            if not positions:
+                continue
             if _fully_covered(folded, ctx, key, positions, cover):
                 continue
         elif _fully_covered(folded, ctx, key, positions):
