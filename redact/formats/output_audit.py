@@ -216,17 +216,34 @@ def build_audit_context(mapping) -> AuditContext:
 
 
 def _read_pdf(path: str) -> str:
-    """抽取 PDF 文本层（pypdf 已是工程既有依赖，不新增依赖）。
+    """抽取 PDF 文本层 + /Info 元数据值（pypdf 已是工程既有依赖，不新增依赖）。
 
     r98：用 PdfReader 的上下文管理器，退出时释放解析缓存与 BytesIO 流，
     避免大批量 PDF 产物自检时解析对象一直存活推高峰值内存。
+    r1101（J-0396）：/Info 的 PII 承载字段（/Author /Title /Subject
+    /Creator /Keywords）与文本层一并纳入自检——clone_from 会让源元数据
+    残留产物（J1101 探针实证四字段全残留），只查文本层时该泄漏通道对
+    自检不可见。元数据值作独立块（\x01 哨兵分隔，与 r523 块边界同口径）
+    拼进被检文本；clean_metadata=True（默认）时写端已清空，此处通常为
+    空不产生命中；用户显式关闭元数据清理时残留照实上报（审计诚实优先
+    于配置迁就）。/Producer 与日期类样板字段不纳入——空白 PDF 的默认
+    /Producer='pypdf' 会把「无文本层」判定顶成非空文本（r98 空白 PDF
+    回归实证），且两者从不承载 PII。
     """
     from pypdf import PdfReader
 
     try:
         with PdfReader(path) as reader:
-            return "\n".join(page.extract_text() or ""
-                             for page in reader.pages)
+            parts = [page.extract_text() or "" for page in reader.pages]
+            meta = reader.metadata
+            if meta:
+                pii_keys = ("/Author", "/Title", "/Subject",
+                            "/Creator", "/Keywords")
+                vals = [str(meta[k]) for k in pii_keys
+                        if meta.get(k)]
+                if vals:
+                    parts.append("\x01".join(vals))
+            return "\n".join(parts)
     except Exception as exc:
         # 第三方解析器可能抛 PdfReadError / FileNotDecryptedError / ValueError
         # 等多种类型；统一转成**可见**的自检失败，不吞掉、不假装通过。
