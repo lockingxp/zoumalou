@@ -64,124 +64,12 @@ from .validators import (  # noqa: F401  # 显式补下划线符号（* 不导�
 # 是错的：rules_patterns 反向 import 门面时 re-export 尚未完成。
 # 两符号已下沉 dictionary，此处 re-export 恢复真单向。
 from .rules_patterns import *  # noqa: F401,F403,E402
-from .dictionary import (ORG_INDUSTRY_PREFIX_BLOCK,  # noqa: E402（J986 行业词锚）
+from .dictionary import (ORG_INDUSTRY_PREFIX_BLOCK,  # noqa: E402  J986 行业词锚注
                          ORG_INDUSTRY_BRAND_CHARS)
 
-# ---------------------------------------------------------------- J962：部委名后缀守卫
-# J962（J-0346，噪声 rj961 实证）：完整部委名不作 lazy 左伸锚。
-# 「水利部」等国家层级机构名是完整称谓而非后缀——无地域前缀参数
-# （省级同类机构用 厅/局 后缀，如「XX省水利厅」），RE_ORG 的 lazy
-# 左伸把它们当后缀锚时必然把前文卷进当字号（rj961 实证：表格
-# 「品目值⏎采购单位⏎水利部水土保持监测中心」跨行补召把
-# 「水文仪器设备采购单位水利部」注册成 ORG，压过真名「水利部水土
-# 保持监测中心」的 CENTER 命中致整段残留）。凡匹配以完整部委名
-# 结尾且左伸非空即弃：独立部委名本就无「前缀+部委」真实形态，
-# 零召回损失；部委下属机构由自身尾缀（中心/委员会/分局/厅）正常
-# 接管，不受影响。
-_ORG_MINISTRY_NAMES = frozenset({
-    "水利部", "财政部", "教育部", "司法部", "商务部", "民政部",
-    "国家安全部", "工业和信息化部", "科学技术部", "人力资源社会保障部",
-    "自然资源部", "住房城乡建设部", "交通运输部", "应急管理部",
-    "农业农村部", "审计署", "国家发展和改革委员会",
-    "全国人民代表大会常务委员会", "中国人民政治协商会议全国委员会",
-})
-
-# ---------------------------------------------------------------- r452：地址私密层级
-# 依据 r452 搜索轮（funstory-ai/aifw 11 层级地址模型：隐私阈值=L5 门牌号起，
-# 小区/楼栋/楼层/房号须脱敏）+ r015/r016 审计证据（小区名/楼栋/镇村名残留，
-# r009 P2 遗留）。三型全部要求地址锚或强后缀，弱后缀（花园/广场/中心/大厦）
-# 的日常语义太常见（购物中心/花园餐厅/市民广场），无锚必误伤。
-_ADDR_PRIVACY_STRONG = frozenset({
-    "小区", "苑", "山庄", "别墅", "庄园", "园区", "庭院", "家园",
-})
-# 小区/POI 型（+可选楼栋尾）与独立楼栋型（前置数字，aifw 守卫）
-_ADDR_PRIVACY_RE = re.compile(
-    r"([一-龥A-Za-z0-9]{2,10})"
-    r"(小区|花园|广场|苑|大厦|公寓|庄园|园区|写字楼|商城|山庄|别墅|庭院|家园"
-    r"|府|馆|塔|阁|岛|居|庄村|城|庄)"
-    # r466 修复（John 审计）：楼栋尾只收**数字**楼号——原可选组混入汉字
-    # 数词 [一二三四五六七八九十]{1,3}，与下方注释「汉字数词是无限指
-    # 泛指、不是可定位门牌」自相矛盾（实测「幸福家园一栋」整段命中）。
-    # 泛指语义由既有 `[这那每一两半某]栋楼?$` 守卫兜底。
-    r"(?:(?:\d{1,3})(?:号楼|号院|栋|幢|座|单元|室))?"
-    # r452 审计 P2：独立楼栋型只收**数字**楼号（「3号楼/11栋」）——
-    # 汉字数词（「一栋/两座」）是无限指泛指（「一栋楼着火了」），
-    # 不是可定位门牌；前置泛指守卫（这/那/每一…）因此成为死代码，删除。
-    r"|(?:\d{1,3})(?:号楼|号院|栋|幢|座)"
-)
-# 裸村名：1~4 字 + 村（r015 审计：果*/张*/乐*/姜*/白* 类村名残留）
-_VILLAGE_RE = re.compile(r"[一-龥]{1,4}村")
-# r022 审计 P1：单级区划——2-3 字专名 + 区/县。左边界禁汉字/字母数字
-# （「XX区」前是动词/标点才起）；右边界放开（模板句「蓬莱区所有」
-# 后跟汉字）。泛称（辖区/景区/园区/社区/城区/厂区/校区…）由前一字
-# 挡词表拦截；「市」单级不做（本市/城市/都市 类泛称面太大）。
-_DIV_SINGLE_RE = re.compile(r"(?<![一-龥A-Za-z0-9])[一-龥]{2,3}[区县]")
-_DIV_SINGLE_BLOCK = frozenset(
-    "辖景园社城郊山矿林牧市县分战赛考商住验试开保风度业民产活公化育生"
-    "疗事戒航护管制冲渡缘中集华水火震灾安特经技军警库学医诊禁防盐渔垦"
-    "边海路桥街巷村屯寨组队户室号栋幢层间房铺厂店站场校部处所里外前后"
-    "左右上下东北南西北工老新旧发示济开"
-    # r022：代词/范围字——「本市各区/全县/该区/我区」类指示组合不是专名
-    "我该本你他她其此这那每某全各")
-# 通用村名/泛称（「农村」「村庄」类不是具体村名）
-_VILLAGE_COMMON = frozenset({
-    "农村", "村庄", "乡村", "村落", "村口", "村里", "村东", "村西", "村南",
-    "村北", "村民", "村镇", "村委", "村委会", "村部", "村小", "山村", "渔村",
-    "新农村", "村容", "村貌", "全村", "各村", "本村", "该村", "进村", "上岗村",
-    # r452 审计 P2：动词/代词+村（「张某回村」「到咱村」）不是具体村名
-    "回村", "我村", "某村", "俺村", "咱村", "到村", "离村", "驻村", "去村",
-    "过村", "沿村",
-    # r466 修复（John 审计）：人称代词+村（「我们村/他们村/你们村」）——
-    # 「们」不在原 [-2:] 表中（「们村」未收录），实测整段命中当村名。
-    # 同族一并补。
-    "我们村", "你们村", "他们村", "咱们村", "人家村", "自己村",
-    "俺们村", "咱这村", "那个村", "这个村", "哪个村", "全村人",
-})
-# r452 审计 P1：group1 自锚定必须形态完整——「我县/该市/全市/我市」类
-# 「代词+区划」与「回村/张家」类动词/地名碎片不是行政区划，泛搜会把
-# 「我县城」「张某回村后并未在家居」整段误锚成地址。仅接受 ≥2 汉字+
-# 区划尾（「莱阳市/北京市/朝阳区」）；不含「村」——村名锚由裸村名
-# 分支自管（_addr_anchor_near 前窗）。
-_GROUP1_DIV_RE = re.compile(r"[一-龥]{2,6}(?:省|市|县|区|镇|乡|旗|盟|街道)")
 
 
-# r017 审计 F003：纯区划链（「曲靖市麒麟区」「仙游县榜头镇」）——
-# 分支A 强制门牌尾（ADDR_SUFFIX_RE），纯区划链完全不覆盖；采购公告/
-# 导航栏的区镇名整段残留（源∩产物）。两级链（市+区/县+镇）是完整
-# 行政区划形态，免锚；单级（「榜头镇」）须锚防「城区/辖区」泛称。
-# r470 审计 P1：第一级 [一-龥]{2,6} 原本不排村级字——「大柳行村烟台市
-# 蓬莱区大辛店镇」被连吞成一级「大柳行村烟台市」（村当区划字）+
-# 二级「蓬莱区大辛店镇」，「村」进地址键（裸村名型 _VILLAGE_RE 本应
-# 单独收治「大柳行村」）。第一级排除村/组/队/寨/屯——「XX村」由
-# 裸村名型负责，区划链从高级头（市/区/县）起算。
-_DIV_CHAIN_RE = re.compile(
-    r"(?:(?![村组队寨屯])[一-龥]){2,6}(?:省|市|县|区|镇|乡|街道)"
-    r"(?:[一-龥]{2,6}(?:省|市|县|区|镇|乡|街道|社区))?"
-)
-# 代词首字（「我县城区」「该市郊区」类泛指不是具体地址）；「本溪市」
-# 类真地名第二字非区划字，不受影响。
-_DIV_PRONOUN_RE = re.compile(r"[我该本你他她其此这那每某全各][省市县区镇乡村]")
 
-
-def _addr_anchor_near(folded: str, pos: int) -> bool:
-    """r452：pos 前 30 字窗口内是否有地址锚（区划词/道路/引导词）。
-
-    弱后缀（花园/广场/中心/大厦/城/馆/塔/阁/岛/居/庄/府）必须有锚才报，
-    防「购物中心」「花园餐厅」「城会玩」类日常语义误伤。"""
-    lo = max(0, pos - 30)
-    window = folded[lo:pos]
-    if not window:
-        return False
-    if _ADDR_ANCHOR_RE.search(window):
-        return True
-    return False
-
-
-_ADDR_ANCHOR_RE = re.compile(
-    r"(?:省|自治区|市|区|县|旗|镇|乡|街道|村|社区|屯|寨|组|队"
-    r"|路|街|道|巷|弄|大道|胡同|号|栋|幢|座|单元|室|层"
-    r"|位于|地址|住址|现住|住在|坐落于|地处|家|门牌|户籍地|籍贯|籍)"
-)
 
 # r943（J-0321 第 2 批）：机构/地址命中后处理族已迁至 rules_postprocess.py
 # （纯文本进/文本出，r005/r007/r008 系列锁定行为）；此处转发 re-export
@@ -202,6 +90,49 @@ from .rules_contact import match_contact  # noqa: E402
 from .rules_case import match_case  # noqa: E402
 from .rules_optional import match_dates_amounts, match_optional  # noqa: E402
 
+# J-0334 第三批：机构/地址/人名闭包三族拆分（_emit_org 闭包随族整体下沉，
+# digest 门禁锁 5801 段输出逐位不变；rules_person_scan 对 rules_role 函数级
+# 延迟导入，避免门面初始化中段触发其部分初始化）。下列名字同时承担门面
+# re-export 契约（tests 历史上直接从门面引用）。
+from .rules_org import (  # noqa: E402,F401
+    _ORG_LIST_SUFFIXES,
+    _ORG_MINISTRY_NAMES,
+    _org_list_swallow,
+    _org_trim_tail_start,
+    match_org,
+)
+from .rules_addr import (  # noqa: E402,F401
+    _ADDR_ANCHOR_RE,
+    _ADDR_PRIVACY_RE,
+    _ADDR_PRIVACY_STRONG,
+    _DIV_CHAIN_RE,
+    _DIV_PRONOUN_RE,
+    _DIV_SINGLE_BLOCK,
+    _DIV_SINGLE_RE,
+    _GROUP1_DIV_RE,
+    _VILLAGE_COMMON,
+    _VILLAGE_RE,
+    _addr_anchor_near,
+    match_address,
+)
+from .rules_person_scan import (  # noqa: E402,F401
+    _GATE_JUDICIAL,
+    _NICK_BASE_CLS,
+    _NICK_GIVEN,
+    _NICK_STOPWORDS,
+    _NICK_SURNAME_CLS,
+    _NICK_TITLE,
+    _RESPONSIBLE_TITLE,
+    _RESPONSIBLE_VALUE_DENY,
+    RE_JUDICIAL_NAME_CTX,
+    RE_NICKNAME,
+    RE_NICK_PAREN,
+    RE_OFFICER_NAME_CTX,
+    RE_RESPONSIBLE_CTX,
+    match_officer,
+    match_person,
+)
+
 
 # 人名：姓氏 + 1~3 个名字字（允许 · 与折叠空白）
 _PERSON_CORE = (
@@ -210,135 +141,6 @@ _PERSON_CORE = (
 )
 RE_PERSON = re.compile(_PERSON_CORE)
 
-# r944（J-0332 借鉴项 2，源：Veil detect.py 三条 nick 规则）：
-# 昵称/称呼形态——老李/小张、王总/李姐/罗老板/赵先生、老李（李国栋）。
-# blind3 实测 PERSON 泄漏 353/630 的样例（小白/老张/刘姐/老周/Kevin/Tony 王）
-# 全是**无上下文 cue 的裸形态**，cue 扩充治不了；Veil 同规则在 blind3
-# 误伤仅 32 总数，风险可控。守卫：姓表字符类前置（老/小+姓）+ 称谓排除
-# 词表（总(!结|计|共|体|额|量|部|行|监|裁|经理|公司) 等复合词）+后界
-# 非 CN 断言。不走 is_plausible（「老/小」非姓会被拒），用形态守卫替代。
-_NICK_SURNAME_CLS = "[" + "".join(sorted(set("".join(SURNAMES)))) + "]"
-# r953：昵称基字扩展——blind3 泄漏「阿凯/阿杰/小葵/小宇/晓燕/燕姐」实证：
-# 昵称基字不限于姓表（凯/杰/燕/葵是名字字）。单列名字字类（与姓字取并集
-# 用于前缀路与称谓路），停用词挡复词（阿姨/大姐/空姐/小姐姐等）。
-_NICK_GIVEN = "凯杰燕宇葵琳东强伟敏静丽红娟磊洋勇超飞鑫波涛宁乐欢喜斌华军明龙宝福贵峰鹏飞薇静娜晶云玲"
-_NICK_BASE_CLS = "[" + "".join(sorted(set("".join(SURNAMES) + _NICK_GIVEN))) + "]"
-_NICK_TITLE = (
-    r"(?:总(?!结|计|共|体|额|量|部|行|监|裁|经理|公司)"
-    r"|姐|哥|老板|先生|女士|小姐|行长|董(?!事)|工|律师|经理|医生"
-    # r953：主任/总监——李主任/郭主任/吴总监类（姓字+称谓；「班主任」的
-    # 「班」是姓字！停用词挡）；律/法官——周律/许律/方法官类（X+律 的
-    # 「纪律」复词由停用词挡；X+法官 的「法」非姓字天然不命中）。
-    # r955 审计 P2：董 的负向断言收紧——原 董(?!(事长?秘)) 只挡「事秘/
-    # 事长秘」，「向董事会」「公司董事会」的「向董/司董」（姓字+董称谓
-    # 形态）仍命中（0.55）。董 作为称谓仅指「王董」类董事本人，后跟
-    # 「事」必是董事/董事会/董事长机构语，一律不命中。
-    r"|主任|总监|律|法官"
-    # r964 审计 P1（政采公告「联系方式：高助理」）：助理与先生/女士同类
-    # 是称谓——「高助理」姓字+称谓命中本路即人名（黄先生已换、高助理
-    # 残留，同字段一换一不换）。预检 jieba「姓字+助理」三字词零命中，
-    # 无复词 FP 面。
-    r"|助理)"
-)
-RE_NICKNAME = re.compile(
-    # r953：删后断言 (?![：:])——「HR 小蒋:」类电话转写体说话人名被误杀
-    # （blind3 实测泄漏根因）；昵称形态+冒号在中文语境绝大多数是说话人
-    # 而非字段标签，误伤面由停用词+金测兜底。
-    r"(?:老|小|晓|阿)" + _NICK_BASE_CLS +
-    r"|" + _NICK_BASE_CLS + _NICK_TITLE
-)
-# 括号全名联动：老李（李国栋）/王总（王海东，…）——昵称命中处紧邻
-# 括号内的 2-3 字全名按高分 PERSON 登记（互证关系）。
-RE_NICK_PAREN = re.compile(
-    r"(?:(?:老|小|晓|阿)" + _NICK_BASE_CLS
-    + r"|[一-龥]" + _NICK_TITLE + r")[（(]([一-龥]{2,3})[，,）)]"
-)
-# r945：昵称专属停用词——「老/小+姓字」恰为固定词的枚举（jieba 全姓表
-# 碰撞扫描 + 手工复核）。r944 的 lookbehind 方案（前不能是任何汉字）
-# 被「叫老张/说老张/给小白」类真实语境打脸——人名昵称前恰恰常有引导
-# 动词，与复词形态完全同形无法用 lookbehind 区分；改为去前缀守卫、
-# 全量枚举固定词（「老虎/老家/老总」类虎/家/总非姓字天然不命中）。
-_NICK_STOPWORDS = frozenset({
-    # 时间/量词/动词类
-    "小时", "小于", "小解", "小费",
-    # 固定搭配（r944 fuzz 实证）
-    "小康",
-    # r959 审计 P1（新闻语料）：「党工委书记盛秋平」的「党工」——党∈姓字
-    # +称谓「工」（工程师简称）命中昵称路 0.55，产物「党工委→周静」。
-    # 党工作真实昵称的概率趋近于零，机构语碎片入挡。
-    "党工",
-    # r964 审计 P2（报纸导航语料）：「全总」=中华全国总工会简称，全∈姓字
-    # +称谓「总」命中昵称路，产物「全总→金艳/褚宇」。全总作真实昵称
-    # （姓全者自称「全总」）概率趋近于零，机构简称入挡。
-    "全总",
-    # r016 固有断言语料（陈年老荣——非人名 3 字不误脱）
-    "老荣",
-    # 地理/器物类
-    "小路", "小车", "小门", "小池", "小井", "小河", "小桥", "小岛",
-    # 生物类
-    "小米", "小麦", "小曲", "小熊", "小牛", "小虾", "小鹅", "小燕",
-    # 称谓/人物类转义
-    "小苏", "小汤", "小温", "小童", "小包", "小商", "小孔", "小季",
-    "小宫", "小房", "小景", "小毛", "小苗", "小范", "小董", "小项",
-    "小陆", "小金", "小叶", "小史", "小伍", "小付", "小黎",
-    # 老系固定词
-    "老百姓", "老于", "老林", "老农", "老白",
-    # r953：阿/晓/主任/总监扩展后的复词守卫
-    "阿姨", "阿婆", "晓得", "大姐", "二姐", "三姐", "小姨",
-    "空姐", "小姐姐", "班主任", "科主任", "财务总监",
-    "销售总监", "运营总监", "技术总监", "艺术总监",
-    # r953：X+律 复词（「纪」是姓字，「纪律」会被当「纪+律」人名）
-    "纪律",
-})
-
-# 执法人员姓名：上下文关键词/职务词后紧跟的人名。
-# r943（J-0332）：词表跨域扩充后必须长词优先排序——「书记员」「申请人」
-# 「主治医师」类短前缀词若排在「书记」「申请执行人」等前面，Python 字面
-# 交替取首个命中会吃掉长词头部（「书记员张三」→「书记」+「员张三」）。
-RE_OFFICER_NAME_CTX = re.compile(
-    r"(?:" + "|".join(sorted(POSITION_WORDS, key=len, reverse=True)) + r")"
-    r"[\x00\s:：]*"
-    r"([一-龥]{2,4})"
-)
-
-# r612：司法监察系称谓后人名（与行政执法系同构）。默认不启用；
-# 引擎候选层在 JUDICIAL_NAME 关闭时**仍用本正则**抑制 PERSON 误脱。
-RE_JUDICIAL_NAME_CTX = re.compile(
-    r"(?:" + "|".join(sorted(JUDICIAL_POSITION_WORDS, key=len, reverse=True)) + r")"
-    r"[\x00\s:：]*"
-    # r612：懒惰 2-4 字——首版贪婪把「审判长张伟宣布」吞成「张伟宣布」，
-    # is_plausible 拒→区间空→抑制失效（实测）。职务标签本身是强信号，
-    # 与 _RESPONSIBLE_TITLE 同口径优先取短名；显式启用侧由
-    # _judicial_name_at 按 is_plausible 在 2~4 字内取最长合法值。
-    r"([一-龥]{2,4}?)"
-)
-
-# r486 审计 P1：负责人/法定代表人栏人名确定性规则——NER 对「法定代表人:
-# 某某」的短人名识别不稳定（r486 实测 4/30 处漏替：罕见姓+2 字名、表格
-# 单元格短名），同批其余同格式均已替换，形成「假信用代码+真人名」错配行。
-# 与 OFFICER_NAME_CTX 同构（标签+冒号+人名），按 PERSON 高分命中。
-_RESPONSIBLE_TITLE = (
-    r"法定代表人姓名|法定代表人|主要负责人|负责人|经营者|"
-    r"业主|投资人|执行董事|监事"
-)
-RE_RESPONSIBLE_CTX = re.compile(
-    r"(?:" + _RESPONSIBLE_TITLE + r")"
-    r"[\x00\s:：]*"
-    r"([一-龥]{2,4})(?![一-龥])"
-)
-
-# r954 审计 P2：负责人/经营者类标签后可接证件与材料词（行文语态
-# 「经营者身份证照片」），不是人名栏。只收与真实人名无冲突的词。
-# r955 审计 P2（章程类语料实测）：「监事主持」「监事召集」类——标签
-# 「监事」后跟动词/公文词（0.92），一并入表。
-_RESPONSIBLE_VALUE_DENY = frozenset({
-    "身份证", "护照", "驾驶证", "行驶证", "许可证", "执照",
-    "号码", "照片", "证件", "信息", "电话", "住址", "地址",
-    "签字", "签章", "盖章", "意见", "姓名", "名称",
-    "主持", "召集", "出席", "列明", "载明", "明确", "切实",
-    "延期", "提名", "选举", "报告", "书面", "现金", "职务",
-    "人数", "组成", "通过", "批准", "审议", "披露",
-})
 
 # ---------------------------------------------------------------- 规则结果
 
@@ -362,9 +164,6 @@ from .rules_base import RuleHit, _clean  # noqa: E402
 _GATE_ORG_SUF = re.compile(_ORG_SUFFIX_RE + r"|[一-龥]{2}中心")
 _GATE_ADDR_WORD = re.compile(ADDR_SUFFIX_RE)
 _GATE_POSITION = re.compile("|".join(re.escape(w) for w in POSITION_WORDS))
-# r612：司法监察系门控——长词优先（书记员先于书记，避免司法词被行政词抢）。
-_GATE_JUDICIAL = re.compile("|".join(
-    re.escape(w) for w in sorted(JUDICIAL_POSITION_WORDS, key=len, reverse=True)))
 
 
 def judicial_name_ranges(folded: str) -> List[Tuple[int, int]]:
@@ -395,52 +194,6 @@ def judicial_name_ranges(folded: str) -> List[Tuple[int, int]]:
     return out
 
 
-def _org_trim_tail_start(folded: str, s: int, e: int, tail_len: int) -> int:
-    """J965（J-0347）：trim 后尾段在 folded 区间内的起点（分隔符感知）。
-
-    r632 跨行命中的 span 含换行，而 name 长度不含换行——原
-    `s = e - len(name)` 会把起点右移 N 个换行位，name 与 span 文本错位
-    （注册键变成移位伪串「法申请人民法院」）。从右往左数第 tail_len 个
-    非分隔符字符即正确起点；仅收窄、不扩大。
-    """
-    seen = 0
-    i = e - 1
-    while i >= s:
-        if folded[i] not in _SEP_CHARS:
-            seen += 1
-            if seen == tail_len:
-                return i
-        i -= 1
-    return s
-
-
-_ORG_LIST_SUFFIXES = (
-    "局", "办", "委", "部", "心", "社", "馆", "校", "会", "联", "科",
-    "台", "站", "队", "所", "处", "中心", "办公室",
-)
-
-
-def _org_list_swallow(raw_span: str) -> bool:
-    """r973：导航/部门名单连吞判定（详见使用点注释）。
-
-    判定基于 **folded 原文区间**（hit.text 是去换行形态，split("\n")
-    永远 1 行——名单连吞在 folded 上匹配时换行被当普通字符吞进，
-    但原文区间保留换行）。≥4 行全短且 ≥2 行以机构后缀结尾即名单
-    （每行一个完整条目，条目自带后缀）；3 行同规——排除财报窄列断行
-    （「山东省国际信/托股份有限公/司」后缀 0、「张家界/华天酒/店」
-    后缀 1、「XX有限公/司」2 行不触发）。
-    379 合并修订（J1082×r973 冲突）：原 ≥4 行分支「全短即名单」
-    不查后缀，误杀竖排断行的单个机构名（「醴陵市/市场/监督管理
-    局/行/政/处罚决定书」7 短行 suf=1，是真机构名被 PDF 硬换行拆
-    行，非名单）——J1082 行首锚定补召依赖该形态召回。名单的每行
-    是独立完整机构（县委办/县人大办/县发改局），后缀行 ≥2 恒成立，
-    收紧后实证名单场景不受影响。
-    """
-    lines = raw_span.split("\n")
-    if len(lines) < 3 or any(len(ln) > 10 for ln in lines):
-        return False
-    suf = sum(1 for ln in lines if ln.endswith(_ORG_LIST_SUFFIXES))
-    return suf >= 2
 
 
 def match_rules(folded: str, cfg) -> List[RuleHit]:
@@ -500,425 +253,12 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
     match_social_idno_host(folded, enabled, has_alnum, add)
 
 
-    def _emit_org(m):
-        res = _apply_post(m.group(0), m, _post_org, 4)
-        if res is None:
-            return
-        s, e, name = res
-        # J962（J-0346）：完整部委名左伸弃用（见 _ORG_MINISTRY_NAMES 注）——
-        # 「水文仪器设备采购单位水利部」类伪命中在此拦截，真名由
-        # CENTER 路正常接管（不再被重叠抑制）。
-        for _mn in _ORG_MINISTRY_NAMES:
-            if name.endswith(_mn) and len(name) > len(_mn):
-                return
-        # r696（大功能·CASE_NO 全形态残留根治）：案号尾字「号」不卷入机构名——
-        # 「（南环马罚告字〔2025〕2号江城半岛合作社」形态中 ORG 正则左端吞案号
-        # 尾字「号」成「号江城半岛合作社」，与案号 span 重叠仲裁致案号整体漏脱
-        # （rj696-rj717 CASE_NO 全形态残留主因）。命中以「号」起且前文是案号尾
-        # （年份括号+代字+序号+号）→ 收窄起点跳过「号」，案号 span 得以存活。
-        if name.startswith("号") and s > 0 and folded[s - 1].isdigit():
-            _tail = folded[max(0, s - 25):s]
-            if re.search(
-                    r"(?:[（(\[〔]\s*20\d{2}\s*[）)\]〕]|第\s*20\d{2}\s*年)"
-                    r"[\u4e00-\u9fa5A-Za-z0-9\x00\-‐-―_]{0,20}?_?\d{1,6}$",
-                    _tail):
-                s += 1
-                name = name[1:]
-        # r435（r009 审计 P2）：门牌/楼层噪声——lazy 左端匹配会把噪声段
-        # 连同公司后缀整段卷进；切到最后噪声片之后 salvage，失败才拒绝。
-        # 注意局部变量不可叫 _clean（与模块级 _clean() 清洗函数撞名，
-        # 会让整个 match_rules 里对它的既有调用变 UnboundLocal）。
-        if _ORG_ROOM_NOISE_RE.search(name):
-            _clean_org = _org_strip_room_noise(name)
-            if _clean_org is None:
-                return
-            s = _org_trim_tail_start(folded, s, e, len(_clean_org))
-            name = _clean_org
-        # r020 审计 P1：边界吞字——lazy 左端把「执行人/申请执行人/
-        # 民事判决确定的」等角色词前缀卷进机构名（「执行人刘震与被
-        # 执行人合肥众投…」），错误键进映射表后 r015 子串召回把
-        # 「执行人」单独替换成假名切片（「被青港海」类破坏）。
-        # r468 审计 P1：不能整段拒绝——finditer 非重叠扫描会连内部
-        # 干净机构名一起跳过（恒丰银行/悠果园公司明文泄漏实测），
-        # 改为 salvage 收窄到干净尾段，收窄失败才拒绝。
-        if _ENTITY_PREFIX_NOISE_RE.search(name):
-            _clean_org = _org_strip_prefix_noise(name)
-            if _clean_org is None:
-                return
-            s = _org_trim_tail_start(folded, s, e, len(_clean_org))
-            name = _clean_org
-        # r469 审计 P2：键卫生复核（详见 _ORG_CORE_TAIL_JUNK 注）——
-        # r021 中心类后缀扩容后 prose 脏键（「车辆归他的管理中心」类）
-        # 整段命中进映射表，剥后缀残余 core 含虚词/叙述动词即拒绝。
-        # r470 审计 P1：不能整段拒绝——「与济宁市恒丰物流经营部」类
-        # 含连接词/角色词前缀的命中拒绝即明文泄漏（v1.0.230 脏键但
-        # 至少脱敏）；与 r468 prefix-noise salvage 同构，切到噪声词
-        # 终点后的干净尾段，收窄失败才拒绝。
-        if _org_key_hygiene_bad(name):
-            _clean_org = _org_strip_hygiene_noise(name)
-            if _clean_org is None:
-                return
-            s = _org_trim_tail_start(folded, s, e, len(_clean_org))
-            name = _clean_org
-        # r016：括号不成对的 ORG 命中拒绝——ORG 正则字符类含「（）()」，
-        # 「笔录(于瑞莲」类左括号会被卷进机构名（右括号是边界），建立
-        # 「笔录(友谊百货」类污染键后其 2-gram 继续扩散（实测
-        # 「调查笔录」被召回成「调查汉江」）。文件名括注（人物注记/
-        # 序号）是结构分隔符不是机构名成分；正常含括号机构名
-        # 「XX公司（分公司）」成对保留。
-        # J851 记档：噪声 851 case1「合同包1(2026年度XX部分）」形态
-        # 残留——lazy 28 字长候选吞掉短键区域，r016 拒绝后短键一并
-        # 漏召；但剥后键含嵌套括注不成对，salvage 三验未改变行为
-        # （_post_org 对「2(2026年」起候选已有剥离能力），维持原语义
-        # 待 J852 instrument 深挖（monkeypatch spy 逐守卫定位）。
-        if name.count("(") != name.count(")") or name.count("（") != name.count("）"):
-            return
-        if name in JUDICIAL_STOPWORDS:
-            return
-        # r947（J-0332 借鉴项 8，Veil PUBLIC_ORGS）：公开机构白名单——
-        # 法院/仲裁委/国有大行等公共机构名非个人信息不脱敏。
-        if is_public_org(name):
-            return
-        # r947：业务单据词混入（「缺少费用明细清单和银行」类跨词
-        # 命中，机构名不含清单/明细/流水等单据词素）。
-        if _ORG_DOCWORD_RE.search(name):
-            return
-        # r006：法规固定搭配（县级以上人民政府等）不作为机构命中
-        if legal_protected and _overlaps_any(s, e, legal_protected):
-            return
-        # r006：法院/政府类机构 0.64 压地址 0.63——救济句式
-        # 「依法直接向昌黎县人民法院」会被地址通道左滑吞成
-        # 「法直接向昌黎县人民法院」，法院/政府机构让 ORG 胜出后
-        # 地址命中因重叠被弃，句式骨架「依法直接向」得以保留。
-        score = 0.64 if name.endswith(("人民法院", "人民政府")) else 0.62
-        hits.append(RuleHit("ORG", s, e, name, score))
-        # r007：机构命中被 _split_org_address 剥掉的地理前缀（「蓬莱市
-        # 大辛店镇康荀农资经销处」剥出「康荀农资经销处」后前缀落地）
-        # 不再两头发空——前缀含区划时补一条 ADDRESS 命中，走同一映射
-        # 键（独立出现的镇名同键同假值），消除「半换半留」。
-        if s > m.start() and "ADDRESS" in enabled:
-            atail = _addr_tail_of_prefix(folded[m.start():s])
-            if atail:
-                hits.append(RuleHit("ADDRESS", s - len(atail), s,
-                                    atail, 0.63))
-
-    # --- 机构（实体必含机构后缀，无后缀词的块直接跳过 finditer）
-    if has_org_suf and "ORG" in enabled:
-        # r470：主循环原始匹配区间——中心循环的重叠判据（主循环 salvage
-        # 会收窄 name 区间，「购物艺术中心L6层…公司」salvage 后只剩尾部，
-        # 与中心短命中不重叠；但原始匹配含地标，中心命中必须让位）。
-        _org_raw_spans = []
-
-
-        # J965（J-0347）：跨行孤 fragment 守卫——视图前置构建。去换行视图
-        # 上 RE_ORG 的跨行匹配（原文区间含换行）按 folded 结束位置建索引；
-        # 主路径行首命中若与某跨行匹配同终点，即它是跨行整串的后缀碎片
-        # （「并依⏎法申请人民法院」的行首「法申请人民法院」）。让位条件
-        # 收窄：仅当整串 _post_org 即拒绝（救济句式/裸泛称/计数短语家族
-        # ——整串不是机构，碎片必为伪键）才让位；整串被 docword/部委/
-        # 公开机构等内容守卫拒绝时行首碎片可能是合法机构尾段（「费用
-        # 明细清单和⏎银行股份有限公司」），保持主路径独立注册（旧行为）。
-        # 整串合法则由 r632 注册整串（机构名跨行断开的真名）。
-        _org_xl_ends = set()
-        _org_xl_pairs = []
-        if "\n" in folded:
-            _org_chars, _org_pos = [], []
-            _org_ls = set()          # J1082：视图中的行首下标集
-            _pending_ls = True       # 文首/换行后首个字符是行首
-            for _i, _ch in enumerate(folded):
-                if _ch in "\r\n":
-                    _pending_ls = True
-                    continue
-                if _pending_ls:
-                    _org_ls.add(len(_org_chars))
-                    _pending_ls = False
-                _org_chars.append(_ch)
-                _org_pos.append(_i)
-            _org_norm = "".join(_org_chars)
-            for _m in RE_ORG.finditer(_org_norm):
-                _s0, _e0 = _m.span()
-                _s, _e = _org_pos[_s0], _org_pos[_e0 - 1] + 1
-                if "\n" not in folded[_s:_e]:
-                    continue
-                _org_xl_pairs.append((_s, _e))
-                if _post_org(_clean(folded[_s:_e])) is None:
-                    _org_xl_ends.add(_e)
-            # J1082（J-0385）：行首锚定补召——全局 finditer 的贪婪匹配
-            # 会被上一行行尾粘接污染（「…html⏎醴陵市…」视图拼成
-            # 「html醴陵市市场监督管理局」，与 URL 命中重叠被弃，内部
-            # 短匹配因 finditer 非重叠永无机会——J1082 噪声轮 batch-02
-            # 实证）。行首起步的 match 无头部污染，作为第二采集面补充；
-            # 与 finditer 命中重复的 (s,e) 去重。
-            for _ls in sorted(_org_ls):
-                _m2 = RE_ORG.match(_org_norm, _ls)
-                if not _m2:
-                    continue
-                _s0, _e0 = _m2.span()
-                _s, _e = _org_pos[_s0], _org_pos[_e0 - 1] + 1
-                if "\n" not in folded[_s:_e]:
-                    continue
-                if (_s, _e) in _org_xl_pairs:
-                    continue
-                _org_xl_pairs.append((_s, _e))
-                if _post_org(_clean(folded[_s:_e])) is None:
-                    _org_xl_ends.add(_e)
-
-        for m in RE_ORG.finditer(folded):
-            # J965（J-0347）：行首孤 fragment 让位（见上方视图注释）
-            if _org_xl_ends and m.start() > 0 \
-                    and folded[m.start() - 1] == "\n" and m.end() in _org_xl_ends:
-                continue
-            _org_raw_spans.append(m.span())
-            _emit_org(m)
-        # J848（J-0289）：股份类机构全称补召——r632 同范式（第二循环）。
-        # RE_ORG lazy 左端在「中国银行」处最短完成（「银行」是后缀锚），
-        # 中段「股份有限公司」整串==后缀被 r008 丢弃、尾段「福州市分行」
-        # 独立成键——全称被切 3 段，中段 6 字系统性漏召（J827 T1/T3 双证）。
-        # 全称长键直接登记（不查重叠——与既有短命中同类型包含），由仲裁层
-        # r412 长者胜出自动收敛为单键。
-        for m in RE_ORG_LTD_FULL.finditer(folded):
-            _emit_org(m)
-        # J955：简称括注（（下称恒泰））——简称裸名按 ORG 高分登记；
-        # 与既有 ORG 命中重叠时让位（全称已覆盖时简称区间已在内）。
-        for m in RE_ORG_ABBR.finditer(folded):
-            _s, _e = m.start(1), m.end(1)
-            if any(h.start < _e and h.end > _s for h in hits):
-                continue
-            hits.append(RuleHit("ORG", _s, _e, m.group(1), 0.75))
-        # J955 记档：表格键值路（公司 华腾）已删——blind3 实测 +8 误伤
-        # 只换 -2 泄漏（键+SEP+值的裸值与表格上下文动词/碎片同形，
-        # 「公司 发布」类误抓），收益误伤比不成立；中文裸简称留 J-0339
-        # 别名归一路（「下称 X」括注路保留，那是强 cue）。
-        # J955：英文机构名走 engine 层 raw 通道（fold_text 删拉丁空格破坏
-        # 词界，r732 同款结论）——见 engine.py _RE_ORG_EN 循环。
-        # r632（网络语料跨行机构名补召）：md 文书排版换行把机构名
-        # 打断（「中国证券监督管\n理委员会」），RE_ORG 字符类不含换行
-        # 整串不命中，产物原文保留、审计折叠后拼回成键报真残留。
-        # 与 r623 案号同范式：仅在 folded 含换行时构造去换行视图补召，
-        # 只登记「原文区间含换行」的新候选；替身 match 的 group(0) 用
-        # folded 原文区间（_apply_post 的 _SEP_CHARS 含 \n，坐标一致）。
-        # J965（J-0347）：视图构建已前置到主循环之前（孤 fragment 守卫
-        # 复用同一份），此处只消费 _org_xl_pairs。
-        if _org_xl_pairs:
-            class _NormSpan:
-                def __init__(self, text, s, e):
-                    self._t, self._s, self._e = text, s, e
-
-                def group(self, _n=0):
-                    return self._t
-
-                def start(self, _n=0):
-                    return self._s
-
-                def end(self, _n=0):
-                    return self._e
-
-            for _s, _e in _org_xl_pairs:
-                if any(h.start < _e and h.end > _s for h in hits):
-                    continue  # 与既有候选重叠，不重复登记
-                _emit_org(_NormSpan(folded[_s:_e], _s, _e))
-        # r470：中心类通用分支第二循环——只填主循环（枚举后缀）没有
-        # 覆盖的缝隙。与主循环**原始匹配**或既有 ORG/ADDRESS 命中重叠的
-        # 中心短命中一律让位（「购物艺术中心L6层…公司」类地标场景
-        # 主循环已卷到公司后缀，中心短命中若采纳会把地标名独立
-        # 假名化，r009 契约破坏）。
-        for m in RE_ORG_CENTER.finditer(folded):
-            if any(not (m.end() <= rs or m.start() >= re_)
-                   for rs, re_ in _org_raw_spans):
-                continue
-            if _overlaps_any(m.start(), m.end(),
-                             [(h.start, h.end) for h in hits
-                              if h.type in ("ORG", "ADDRESS")]):
-                continue
-            _emit_org(m)
-
-
-    # J986（J-0342）：行业词锚——「字号(2)+行业词(2)」4 字无后缀短
-    # 机构名（前雇主/表格压平/行内叙述形态：云帆网络/星河科技/宏拓
-    # 机械/律泰科技，blind3 ORG 泄漏 34 中 11 条此家族）。守卫：字号
-    # 首字须为品牌字（拒「算机网络」类词中碎片）+字号黑名单（拒
-    # 发展科技/现代物流类短语）+与既有 ORG 命中重叠让位（有后缀全
-    # 名由主循环接管）。J955 教训在案：验收线 evalAB 误伤 ≤+3、
-    # 噪声 ≥96%，不过即收紧或撤。
-    for m in RE_ORG_INDUSTRY.finditer(folded):
-        if "ORG" not in enabled \
-                or m.group(1) in ORG_INDUSTRY_PREFIX_BLOCK \
-                or m.group(1)[0] not in ORG_INDUSTRY_BRAND_CHARS:
-            continue
-        _s, _e = m.start(), m.end()
-        if any(h.start < _e and h.end > _s for h in hits):
-            continue
-        _emit_org(m)
-
-    # --- 地址（必含区划词或门牌尾词，无则跳过 finditer；
-    #     分支B 门牌尾必含 \d，无数字段只跑分支A）
-    if has_addr_word and "ADDRESS" in enabled:
-        addr_re = RE_ADDRESS if has_digit else RE_ADDRESS_A
-        for m in addr_re.finditer(folded):
-            res = _apply_post(m.group(0), m, _post_addr, 5)
-            if res is None:
-                continue
-            s, e, name = res
-            # r468 审计 P1：r020 噪声守卫漏护规则 ADDRESS 路——NER 路与
-            # ORG 路都有 _ENTITY_PREFIX_NOISE_RE 守卫，唯此处没有，实测
-            # 「执行人程云名下位于合肥市瑶海区」脏键原样进映射表（r015
-            # 子串召回把「执行人」切片替换，产「被青港海」类破坏）。
-            # 同款守卫 + 尾段 salvage：收窄到区划锚起的干净地址，前缀
-            # 角色词/人名保持可读（人名由 PERSON 路另行收治）。
-            if _ENTITY_PREFIX_NOISE_RE.search(name):
-                _clean_addr = _org_strip_prefix_noise(name)
-                if _clean_addr is None:
-                    continue
-                s = e - len(_clean_addr)
-                name = _clean_addr
-            if name in JUDICIAL_STOPWORDS:
-                continue
-            # 「我辖区/本辖区/该辖区」是指示代词+泛称（谓语宾语），不是可定位的
-            # 具体地址；真实地址写全名（蓬莱区某村）。不挡会与人名重叠争抢：
-            # 「阿卜杜拉·热合曼系我辖区村民」里 ADDRESS 0.60 胜 PERSON 0.58，
-            # 人名整体被仲裁挤掉（实测漏脱）。
-            if _ADDR_PRONOUN_RE.search(name):
-                continue
-            # r452 审计 P2：泛指楼栋尾不是门牌地址——通用地址正则会把
-            # 「张家庄村村委会旁一栋楼」整段卷入（修剪后残「会旁一栋楼」
-            # 误脱）。「一/这/那/每/两/半/某+栋(楼)」是无限指楼栋。
-            if re.search(r"[这那每一两半某]栋楼?$", name):
-                continue
-            # r954 审计 P1（能源行业审计报告实测）：地址锚「组」后缀把
-            # 会计术语卷成地址——「各资产组或者资产组组」「允价值占相关
-            # 资产组或者资产组组」整段进映射表（假名后术语全毁 + r015
-            # 切片扩散）。判据：命中含叙述虚词/连接词即在——真实地址
-            # （省市区县镇村组+道路门牌）不含这些字；「和平路」类含「和」
-            # 的真地址不收「和」，方向安全。
-            if _ADDR_PROSE_JUNK_RE.search(name):
-                continue
-            # r006：法规固定搭配（县级以上人民政府等）不作为地址命中
-            if legal_protected and _overlaps_any(s, e, legal_protected):
-                continue
-            # r89：0.60 → 0.63。实测（202606泽丰/202607康荀共 27 处地址残留）
-            # 的根因是**仲裁优先级**：地址 0.60 < 机构名 0.62，而「地址」常被
-            # 「机构名」包含（…烟台市农业农村局 / …泽丰农业生产资料有限公司），
-            # 仲裁按分数优先 → 机构名胜出、地址因重叠被丢 → 地址整段没脱敏。
-            # 地址是准标识符（单条不唯一，但组合后风险高），机构名漏掉的代价
-            # 相对低（通常与地址同段已被覆盖），故让地址优先于机构名。
-            # 仍低于 ID_CARD 1.0 / PHONE 0.85 / OFFICER_NAME 0.95 等强类型。
-            # r435（r008 遗留 P2）：后处理落到机关尾字（「烟台市农业农村局」
-            # ——的截断+尾动词截断后的剩余）是机构名而非地址，转 ORG 走
-            # 机构假名；同跨度已有 ORG 候选时仲裁合并，语义正确不再误当地址。
-            # r947：公开机构白名单（Veil PUBLIC_ORGS 口径）——法院/仲裁委等
-            # 公共机构名非个人信息不脱敏，ORG/ADDRESS 两路一并跳过。
-            if is_public_org(name):
-                continue
-            if _ADDR_ORG_TAIL_RE.search(name):
-                # r965 审计 P1：机构尾转换前先 salvage 前缀噪声——电视台类
-                # 后缀新召回后，「能否到山东教育电视台」的介词「到」被地址
-                # 前缀滑行吞进，转换成 ORG 会把「到」一并脱敏区。与主 ORG
-                # 路同守卫（_ENTITY_PREFIX_NOISE_RE 触发 + 切到噪声终点），
-                # 切后不足 4 字或仍含噪声则保持原样（不拒绝，防明文泄漏）。
-                if _ENTITY_PREFIX_NOISE_RE.search(name):
-                    _clean_org = _org_strip_prefix_noise(name)
-                    if _clean_org and len(_clean_org) >= 4:
-                        s = e - len(_clean_org)
-                        name = _clean_org
-                hits.append(RuleHit("ORG", s, e, name, 0.62))
-                continue
-            hits.append(RuleHit("ADDRESS", s, e, name, 0.63))
-
-    # --- r452 大功能：地址私密层级扩展（小区/POI、独立楼栋、裸村名） ---
-    # 依据 r452 搜索轮（11 层级地址模型，隐私阈值=L5 门牌号起）+ r015/r016
-    # 审计证据（小区名/楼栋/镇村名残留，r009 P2 遗留）。三型全部要求
-    # **地址锚**（前 30 字窗口出现区划词/道路/引导词）——花园/广场/中心/
-    # 大厦这类弱后缀的日常语义太常见（购物中心/花园餐厅/市民广场），
-    # 无锚必误伤；强后缀（小区/苑/山庄/别墅/庄园/园区）自带地址语义可免锚。
-    if "ADDRESS" in enabled and has_addr_word:
-        for m in _ADDR_PRIVACY_RE.finditer(folded):
-            s, e = m.span()
-            name = m.group(0)
-            # r452：引导词剥离——group1 贪婪左滑会把「他住在/位于/坐落于」
-            # 卷进候选（「他住在阳光花园3号楼」整段匹配），剥离后锚窗口
-            # 才落在真实前文上。
-            for _lead in ("住在", "位于", "坐落", "地处", "家在", "家住", "住到",
-                          "现住", "住址", "地址", "户籍地", "门牌"):
-                _i = name.find(_lead)
-                if _i != -1 and _i < len(name) - 2:
-                    s += _i + len(_lead)
-                    name = name[_i + len(_lead):]
-                    break
-            if legal_protected and _overlaps_any(s, e, legal_protected):
-                continue
-            # r452：「人民政府/县政府」类机构尾「府」不是小区——match 全文
-            # 含「政府」时整段是机构名，交 ORG 通道处理。
-            if "政府" in m.group(0):
-                continue
-            # 与已有 ORG/ADDRESS 命中重叠则跳过（既有全称优先，本分支只填缝隙）
-            if _overlaps_any(s, e, [(h.start, h.end) for h in hits
-                                    if h.type in ("ORG", "ADDRESS")]):
-                continue
-            suffix = m.group(2) or ""
-            strong = suffix in _ADDR_PRIVACY_STRONG
-            # 锚判定：前文窗口 OR group1 自身含**形态完整的行政区划**——
-            # group1 贪婪左滑常把「莱阳市」这类区划吞进候选（「莱阳市姜格庄」），
-            # 区划词本身就是地址锚。r452 审计 P1：不能用泛区划正则——
-            # 「我县/该市/全市/我市」（代词+区划）与「回村」（动词+村）
-            # 会被误当锚，产生「我县城」「张某回村后并未在家居」类整段误脱。
-            if not strong and not (
-                    _addr_anchor_near(folded, s)
-                    or _GROUP1_DIV_RE.search(m.group(1) or "")):
-                continue
-            hits.append(RuleHit("ADDRESS", s, e, name, 0.63))
-        # 裸村名型：[一-龥]{1,4}村，排除通用词，需锚或强村名结构
-        for m in _VILLAGE_RE.finditer(folded):
-            s, e = m.span()
-            name = m.group(0)
-            if legal_protected and _overlaps_any(s, e, legal_protected):
-                continue
-            if _overlaps_any(s, e, [(h.start, h.end) for h in hits
-                                    if h.type in ("ORG", "ADDRESS")]):
-                continue
-            if name in _VILLAGE_COMMON or name[1:] in _VILLAGE_COMMON \
-                    or name[-2:] in _VILLAGE_COMMON:
-                continue
-            if not _addr_anchor_near(folded, s):
-                continue
-            hits.append(RuleHit("ADDRESS", s, e, name, 0.63))
-        # r017 审计 F003：纯区划链（市+区/县+镇）——两级链免锚，单级须锚
-        for m in _DIV_CHAIN_RE.finditer(folded):
-            s, e = m.span()
-            name = m.group(0)
-            if legal_protected and _overlaps_any(s, e, legal_protected):
-                continue
-            if _overlaps_any(s, e, [(h.start, h.end) for h in hits
-                                    if h.type in ("ORG", "ADDRESS")]):
-                continue
-            if _DIV_PRONOUN_RE.match(name):
-                continue
-            # 泛指/占位成分不是具体地址：「烟台市辖区」（{2,6} 前缀可吞
-            # 区划字，烟台市辖+区）、「XX市某区」「XX市城区」类。
-            if any(g in name for g in ("某", "辖区", "城区", "乡村",
-                                       "城镇", "郊区", "农村")):
-                continue
-            # 两级链（含两个区划词）形态完整免锚；单级须前窗锚
-            n_div = len(re.findall(r"(?:省|市|县|区|镇|乡|街道|社区)", name))
-            if n_div < 2 and not _addr_anchor_near(folded, s):
-                continue
-            hits.append(RuleHit("ADDRESS", s, e, name, 0.63))
-
-        # r022 审计 P1：单级区划裸出现补召（须在 _DIV_CHAIN_RE 之后——
-        # 「仙游县榜头镇」两级链 0.63 整体优先，单级短命中若先入 hits
-        # 会因重叠让位把链命中挤掉，r017 县镇链实测回归）。分支A 要求
-        # 「区划+地址后缀」连用，模板句「三、蓬莱区所有…」7 案卷一致
-        # 残留；补 2-3 字专名+区/县 的单级命中。泛称由前一字挡词表拦截
-        # （辖区/景区/园区/社区/城区/山区/厂区/校区/本市各区…）。
-        # 分数 0.55 低于 ORG 0.62/链 0.63——只收治无竞争的裸区划。
-        for m in _DIV_SINGLE_RE.finditer(folded):
-            if m.group(0)[-2] in _DIV_SINGLE_BLOCK:
-                continue
-            if _overlaps_any(m.start(), m.end(),
-                             [(h.start, h.end) for h in hits
-                              if h.type in ("ORG", "ADDRESS")]):
-                continue
-            hits.append(RuleHit("ADDRESS", m.start(), m.end(),
-                                m.group(0), 0.55))
+    # --- J-0334 第三批拆分：机构/地址闭包三族 → rules_org.py /
+    #     rules_addr.py（_emit_org 闭包随族整体下沉，digest 门禁锁
+    #     5801 段输出逐位不变）
+    match_org(folded, enabled, has_org_suf, legal_protected, hits)
+    match_address(folded, enabled, has_addr_word, has_digit,
+                  legal_protected, hits)
 
     # r966 审计 P1：财经词素守卫（ADDRESS 四分支统一出口）——「或负债
     # 在活跃市」类金融文本前缀滑行（「活跃市」当区划后缀）。真地址不含
@@ -958,222 +298,10 @@ def match_rules(folded: str, cfg) -> List[RuleHit]:
     hits = [h for h in hits if not (h.type == "ADDRESS"
                                     and _ADDR_PROSE_JUNK_RE.search(h.text))]
 
-    # --- 人名（形态 + 姓氏）
-    if "PERSON" in enabled:
-        # 机构区间整段已被 ORG 覆盖脱敏，其内部的人名片段（如「党山东」出自
-        # 「中国共产党山东省委员会」）不再单独识别，避免把机构名误切成人名。
-        org_ranges = [(h.start, h.end) for h in hits if h.type == "ORG"]
-        # r307 / Z-0040：地址区间内的人名片段同样不该单独识别——
-        # 「北京市朝阳区建国路五号」的 ADDRESS 覆盖整串，其内部
-        # 「阳区建」「路五」会被误切成 PERSON。ORG 已如此处理，地址同理。
-        addr_ranges = [(h.start, h.end) for h in hits if h.type == "ADDRESS"]
-        hits.extend(_scan_persons(folded, exclude=org_ranges + addr_ranges,
-                                 blacklist=getattr(cfg, "blacklist", ())))
-        # J762（网络语料逐字换行人名补召）：表格窄列/签名栏把人名逐字
-        # 换行（「王\n某\n银秘书臧\n某\n运」），FoldedText 把换行当硬边界
-        # （r016 防误连决策），人名整串不识别，产物原文保留、审计
-        # normalize_for_key 去空白后拼回成键报真残留（J760 batch-04
-        # 「王某银」实证，单上下文可识别、全文件因换行漏识别）。与
-        # r623 案号/r632 机构名同范式：仅在 folded 含换行时构造去换行
-        # 视图跑同一路 _scan_persons，只登记「原文区间含换行」且去换行
-        # 后 ≥3 字的新候选——2 字跨行误连面过大（换行点落在两个人名
-        # 之间时姓+单字即可拼出假名），r016 风险不破；去换行后 ≥3 字
-        # 与连续形态的主路径行为对齐（王某银 3 字可识别、王某 2 字豁免）。
-        # 无换行文本零行为变化、零性能开销。
-        # J761 压测相（AB/BA 实测）：无门控时去换行视图全量跑
-        # _scan_persons 使规则吞吐 18-19→8-8.6 KB/s（-55%，跌破 12 阈值）——
-        # 段落换行文档（perf 语料即此类）白付一次全量人名扫描。实测漏脱
-        # 唯一来源是窄列表格的逐字/逐二字换行（行长 ≤2），故加短行门控：
-        # 仅存在 ≤2 字短行时才构造视图补召，段落换行文档零开销、表格
-        # 文档才付成本。段落换行切断的人名（长行）不在门控内——九轮噪声
-        # 抽样零案例，若后续审计报出再扩门控。
-        if "\n" in folded and any(
-                0 < len(_ln) <= 2 for _ln in folded.split("\n")):
-            _p_chars, _p_pos = [], []
-            for _i, _ch in enumerate(folded):
-                if _ch in "\r\n":
-                    continue
-                _p_chars.append(_ch)
-                _p_pos.append(_i)
-            _p_norm = "".join(_p_chars)
-            # ORG/ADDRESS 排除区间换算到去换行视图坐标（视图下标 =
-            # 该位置前的非换行字符数；r632 补召的机构命中自身含换行，
-            # 同样按非换行字符数折算）。
-            _p_view_exclude = []
-            for _cs, _ce in org_ranges + addr_ranges:
-                _vcs = 0
-                for _ch in folded[:_cs]:
-                    if _ch not in "\r\n":
-                        _vcs += 1
-                _vce = _vcs
-                for _ch in folded[_cs:_ce]:
-                    if _ch not in "\r\n":
-                        _vce += 1
-                _p_view_exclude.append((_vcs, _vce))
-            for _h in _scan_persons(_p_norm, exclude=_p_view_exclude,
-                                    blacklist=getattr(cfg, "blacklist", ())):
-                if _h.type != "PERSON":
-                    continue  # 外族地名路产 ORG，不归本补召
-                _s, _e = _p_pos[_h.start], _p_pos[_h.end - 1] + 1
-                if sum(1 for _ch in folded[_s:_e] if _ch not in "\r\n") < 3:
-                    continue  # 去换行后 2 字：跨行误连风险高，不补召
-                if "\n" not in folded[_s:_e]:
-                    continue  # 普通形态已由主路径覆盖
-                if any(h.start < _e and h.end > _s for h in hits):
-                    continue  # 与既有候选重叠，不重复登记
-                hits.append(RuleHit("PERSON", _s, _e, folded[_s:_e], _h.score))
-        # J958（J-0343，噪声 rj957 实证）：段落换行切断的「X某」形态
-        # 补召——J762 短行门控外的长行切断场景（「司\n某」5 处全漏：
-        # 金融执法文书匿名形态「司某/王某」被排版换行拆开，fold 保留
-        # CJK 间换行、RE_PERSON 字符类不含换行检测层不接，与 r632 ORG
-        # 同构）。误连守卫：第二字锚定「某」——司法匿名化强模式
-        # （X某/X某X），非「某」结尾的 2 字跨行不补（r016 风险不破）。
-        # 性能：正则级扫描（不做全量 _scan_persons 去换行视图，J761
-        # 实测 -55% 教训），仅 folded 含换行时执行，无换行零开销。
-        # 分数对齐主路 2 字人名 0.60；与既有候选重叠让位。
-        if "\n" in folded:
-            for _m in re.finditer(r"([一-龥])\r?\n(某)", folded):
-                _s, _e = _m.start(), _m.end()
-                if any(h.start < _e and h.end > _s for h in hits):
-                    continue  # 与既有候选重叠，不重复登记（r959 审计：
-                    # 幂等防御——删后重复候选被 engine 仲裁消解，行为层
-                    # 不可区分；保留为性能优化少生成候选）
-                hits.append(RuleHit("PERSON", _s, _e,
-                                    folded[_s:_e], 0.60))
-                # r959 审计记档：常用词守卫（去换行后 in _common_words_active）
-                # 已删——X某 2 字形态在常用词表中为零（守卫条件永假死代码）；
-                # 「某」字尾组合不产生常用词（某些/某天为某开头），r016 误连
-                # 面由「某」锚本身约束。
-        # r944（J-0332 借鉴项 2）：昵称/称呼形态（老李/小张/王总/李姐）。
-        # 与 ORG/ADDRESS 区间重叠让位（公司名内「X总」形态不当地址人名）。
-        # 分数双轨：老/小分支 0.6（压主路径跨词误抓「李今天」），称谓分支
-        # 0.55（低于主路径 0.58——「王立章同志」的「章同志」截断让位整名，
-        # r452 实测；无主路径候选时「李姐/王总」照常命中）。
-        # 常用词守卫（r486 同款）：「小康社会」的「小康」类固定词不抓
-        # （fuzz 600 轮 FP=14 全为此类）。
-        for m in RE_NICKNAME.finditer(folded):
-            s, e = m.start(), m.end()
-            if any(not (e <= cs or s >= ce)
-                   for cs, ce in org_ranges + addr_ranges):
-                continue
-            nick = folded[s:e]
-            if nick in _NICK_STOPWORDS:
-                continue
-            # J-0352（共享池）：称谓分支首字虚词拒——伪名「宁海和」末字
-            # 「和」（连词）+ 明文「工程大学」首字「工」（工∈称谓表）拼出
-            # 「和工」命中 X称谓 形态（源中无此串，二次脱敏假阳性）。
-            # 真昵称「张工/李总/王助理」首字是姓氏，不受影响。
-            from .rules_person import _PERSON_LEAD_FUNC_CHARS
-            if nick[0] in _PERSON_LEAD_FUNC_CHARS:
-                continue
-            # r953：前 2 字常用词检查只对前缀形态（老/小/晓/阿+X）生效——
-            # 称谓分支「方法官」（方+法官）的前缀「方法」是高频词但整体是
-            # 真人名形态，前缀检查会误杀（blind3 legal 域实证）。
-            if nick in _common_words_active() or (
-                    nick[0] in "老小晓阿" and nick[:2] in _common_words_active()):
-                continue
-            # r955 审计 P2（章程类语料实测）：左界守卫——「审计总计」的
-            # 「计总」（计∈姓+总称谓）、「提高工作效率」的「高工」（高+
-            # 工称谓）、「涂料施工」的「施工」：候选首字与前一字构成高频
-            # 词（审计/提高/施工本身）即跨词切片，不是称谓昵称。
-            if s > 0:
-                _left_bi = folded[s - 1] + nick[0]
-                if _left_bi not in _HF_NAME_OK_WORDS and (
-                        _left_bi in _HF_DICT_WORDS
-                        or _left_bi in _common_words_active()):
-                    continue
-            # r955 补：候选整体即高频词（「涂料工程施工」的「施工」——
-            # 施∈姓+工称谓，词首起点左界守卫够不到）。
-            if nick in _HF_DICT_WORDS and nick not in _HF_NAME_OK_WORDS:
-                continue
-            score = 0.60 if nick[0] in "老小" else 0.55
-            hits.append(RuleHit("PERSON", s, e, nick, score))
-        # 括号全名联动：老李（李国栋）——括号内全名按高分登记
-        # （昵称+全名互证，强于人名形态主路径的先验）。
-        for m in RE_NICK_PAREN.finditer(folded):
-            name = m.group(1)
-            if not is_plausible_person_name(name):
-                continue
-            s, e = m.start(1), m.end(1)
-            if any(not (e <= cs or s >= ce)
-                   for cs, ce in org_ranges + addr_ranges):
-                continue
-            if any(h.start < e and h.end > s for h in hits):
-                continue  # 已有候选覆盖（主路径/ctx 路），不重复登记
-            hits.append(RuleHit("PERSON", s, e, name, 0.70))
-        # r486 审计 P1：负责人/法定代表人栏人名确定性规则（高置信，
-        # 与 NER 候选同区间时仲裁按高分胜出；与 ORG/ADDRESS 区间重叠时
-        # 同样让位——表格键值行人名通常不在机构区间内，此守卫防误伤）。
-        # 守卫用轻口径（纯汉字 2-4 字 + 非 ORG 后缀结尾）：is_plausible
-        # 的字级守卫（姓氏表/禁用字）会拒掉「王醒/綦晓亮」等真实短名
-        # （r486 实测 4/30 漏替正是这批），标签上下文本身已是强信号。
-        for m in RE_RESPONSIBLE_CTX.finditer(folded):
-            s, e = m.start(1), m.end(1)
-            if any(not (e <= cs or s >= ce)
-                   for cs, ce in org_ranges + addr_ranges):
-                continue
-            name = m.group(1)
-            if name.endswith(tuple(ORG_SUFFIXES)):
-                continue
-            if not _CJK_CHAR_SET.issuperset(name):
-                continue
-            # r821：本路用轻口径（不跑 is_plausible 字级守卫）以保住
-            # 「王醒/綦晓亮」等真实短名（r486 实测），但原实现缺业务词
-            # 守卫——「农业行政处罚机关负责人意见」把「意见」当人名
-            # (0.92)，再经 known 路跨文传播污染标题「案件处理意见书」。
-            # 与角色锚定路同款业务词守卫：真实短名不在词表，不受影响。
-            if name in _common_words_active():
-                continue
-            # r960 审计 P0（食品企业名录「法定代表人：王国栋」整行残留，
-            # 同批惠增玉/解培金均正常）：头 2 字成词（王国∈common）整名
-            # 拒致真名漏检。标签上下文是强人名信号（r821 轻口径同源），
-            # 名部干净（国栋∉common/hf、双字均名尾字）时放行；原 FP 面
-            # 「安建设/宗整理」类名部成词仍拒（本路无 fuzz 裸词语境）。
-            if name[:2] in _common_words_active() and not (
-                    len(name) == 3 and name[1] in GIVEN_TAIL
-                    and name[2] in GIVEN_TAIL
-                    and name[1:] not in _common_words_active()
-                    and name[1:] not in _HF_DICT_WORDS):
-                continue
-            # r954 审计 P2（案卷实测）：行文语态「经营者身份证，姓名：…」
-            # 「经营者身份证照片打印件」——标签「经营者」后跟的是证件词
-            # 而非人名（0.92 高分入映射表后，known 路把全卷「身份证号码/
-            # 身份证照片」都换成同一假名，r954 实测 6 处）。标签后接证件
-            # /材料词 = 叙述语态，不是人名栏。
-            # r955：高频词典词并入同一守卫（「监事主持」「监事召集」类，
-            # 章程语料 replaced=1484/2477 的主力源之一）。
-            if name in _RESPONSIBLE_VALUE_DENY or name in _HF_DICT_WORDS:
-                continue
-            # r959 审计 P1：标签延伸机构词守卫——「监事会及董事」的标签
-            # 「监事」+值首字「会」拼成机构词「监事会」（r959 已入
-            # ORG_SUFFIXES），值是机构语延续而非人名栏。判据：标签+值首
-            # 字（或前两字）∈ ORG_SUFFIXES 即跳过（法定代表人+张 不在
-            # 后缀表不受影响）。
-            _lbl = folded[m.start():m.start(1)].strip("\x00 ：:")
-            if _lbl and ((_lbl + name[0]) in ORG_SUFFIXES
-                         or (_lbl + name[:2]) in ORG_SUFFIXES):
-                continue
-            hits.append(RuleHit("PERSON", s, e, name, 0.92))
-
-    # --- 执法人员姓名（上下文；职务词缺失的块跳过 CTX 正则）
-    if "OFFICER_NAME" in enabled:
-        if has_position:
-            for m in RE_OFFICER_NAME_CTX.finditer(folded):
-                name = _clean(m.group(1))
-                if is_plausible_person_name(name):
-                    add("OFFICER_NAME", m, 0.95, group=1)
-        # 用户手动指定的执法人员名单，全局命中（不受职务词门控影响）
-        for name in getattr(cfg, "officer_names", []) or []:
-            pat = build_loose_pattern(name)
-            for m in pat.finditer(folded):
-                add("OFFICER_NAME", m, 0.99)
-
-    # --- 司法监察人员姓名（默认关：不启用时不产出 span，由引擎层抑制 PERSON）
-    if "JUDICIAL_NAME" in enabled and _GATE_JUDICIAL.search(folded):
-        for m in RE_JUDICIAL_NAME_CTX.finditer(folded):
-            name = _clean(m.group(1))
-            if is_plausible_person_name(name):
-                add("JUDICIAL_NAME", m, 0.95, group=1)
+    # --- 人名/职务人名/司法监察人名 → rules_person_scan.py（J-0334
+    #     第三批，digest 门禁锁等价；对 rules_role 函数级延迟导入）
+    match_person(folded, cfg, enabled, hits)
+    match_officer(folded, cfg, enabled, has_position, add)
 
     # --- 日期 / 金额 / 账号（默认关闭）——J-0334 第二批拆分至
     #     rules_optional.py（digest 门禁锁等价）
