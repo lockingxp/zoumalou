@@ -65,4 +65,4 @@ PySide6>=6.5.0           # GUI（LGPL）
 # ===== 可选 AI 组件（按需安装/按需下载，缺失不影响主流程）=====
 # 安装：pip install -r requirements-ai.txt
 # onnxruntime>=1.15.0              # 中文 NER 推理 + OCR 推理
-# rapidocr-onnxruntime>=1.3.0      # 扫描件/图片 OCR（Apache-2.0）
+# rapidocr-onnxruntime>=1.2.3      # 扫描件/图片 OCR（Apache-2.0）；本机镜像源封顶 1.2.3，PyPI 1.4.4 依赖 opencv-python 与产品 headless 口径冲突，维持 1.2.3
