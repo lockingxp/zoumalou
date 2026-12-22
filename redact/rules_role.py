@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import bisect
 import re
 from typing import Iterable, List, Tuple
 
@@ -629,49 +628,9 @@ def _book_title_ranges(folded: str) -> List[Tuple[int, int]]:
     return out
 
 
-def _overlaps_any(s: int, e: int, ranges: Iterable[Tuple[int, int]]) -> bool:
-    """[s,e) 是否与任一 [rs,re_) 相交（半开区间，相邻不算相交）。
-
-    r330 吞吐优化：原实现每次线性遍历全部区间；_scan_persons 对每段文本要
-    调数千次，累计占规则层约 38%。改为「按 start 排序 + 前缀最大 end +
-    二分」：一次预处理 O(m log m)，每次查询 O(log m)。预处理成本由调用方
-    通过 prepare_ranges 承担；未预处理时退回线性，保证旧调用点零行为变化。
-    """
-    if ranges is None:
-        return False
-    if isinstance(ranges, _PreparedRanges):
-        return ranges.overlaps(s, e)
-    return any(not (e <= rs or s >= re_) for rs, re_ in ranges)
-
-
-class _PreparedRanges:
-    """预处理的只读区间集：bisect 查询是否与 [s,e) 相交。"""
-
-    __slots__ = ("_starts", "_max_ends")
-
-    def __init__(self, ranges):
-        items = sorted(((rs, re_) for rs, re_ in ranges if rs < re_),
-                       key=lambda x: x[0])
-        self._starts = [a for a, _ in items]
-        # 前缀最大 end：对任意 idx，max(ends[0..idx]) 覆盖所有 start<=该值的区间
-        running = -1
-        self._max_ends = []
-        for _, b in items:
-            running = max(running, b)
-            self._max_ends.append(running)
-
-    def overlaps(self, s: int, e: int) -> bool:
-        if not self._starts:
-            return False
-        # 找最后一个 start < e 的区间下标；其前缀最大 end > s 即相交
-        i = bisect.bisect_left(self._starts, e) - 1
-        return i >= 0 and self._max_ends[i] > s
-
-
-def prepare_ranges(ranges):
-    """把静态区间列表预处理成 O(log m) 查询结构；空返回 None 走原路径。"""
-    items = list(ranges)
-    return _PreparedRanges(items) if items else None
+# J-0334 第二批：区间相交查询三件套下沉 rules_base.py（各 rules_* 族模块
+# 共用；本模块保留同名导入，__all__ 与门面 star-import 契约不变）
+from .rules_base import _PreparedRanges, _overlaps_any, prepare_ranges  # noqa: E402,F401
 
 
 def _is_cjk_char(ch: str) -> bool:
