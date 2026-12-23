@@ -1000,7 +1000,8 @@ _SECURITY_SEGMENTS = frozenset({"60", "00", "30", "68", "43", "83", "87", "11", 
 # 不重叠的缝隙（地标场景主循环已卷到公司，中心短命中重叠被弃）。
 # prose FP（「消息由信息中心」类）由 r469 key-hygiene + r470 salvage 兜底。
 _ORG_SUFFIX_RE = "|".join(re.escape(s) for s in sorted(ORG_SUFFIXES, key=len, reverse=True))
-RE_ORG = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:" + _ORG_SUFFIX_RE + r")")
+# R1095：前缀上限 24→32——「中国船舶重工集团海洋防务与信息对抗股份有限公司」25 字超旧上限整名漏识（r1095 噪声轮实证）。
+RE_ORG = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,32}?(?:" + _ORG_SUFFIX_RE + r")")
 RE_ORG_CENTER = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:[一-龥]{2}中心)")
 # J986（J-0342）：行业词锚——「字号(2)+行业词(2)」4 字无后缀短机构
 # 名。不做 CJK 边界守卫（行内形态「收购联众精密/为宏拓机械/律泰科技
