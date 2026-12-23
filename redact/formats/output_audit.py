@@ -696,6 +696,33 @@ def find_residual_keys(folded: str, ctx: AuditContext,
         _raw_hw = raw.translate(_HALFWIDTH_TABLE)
         hits = [k for k in hits
                 if not (k.isdigit() and len(k) <= 4 and k not in _raw_hw)]
+    # J1117（rj1116 batch-06）：第六层「序号标注」守卫——纯数字超短键
+    # （len≤2）的命中落在「(N)」/「【N】」条目编号形态（前邻左括号、
+    # 后邻右括号）时不计：编号是列表序号非日期/身份（本轮实证：新闻
+    # 列表「联合政府 (19)」的序号 19 被 DATE 键「19」（跨文件日期片段
+    # 误召建键）命中，报「高置信残留：日期×1」；序号在源与产物中均
+    # 原样保留，属设计行为）。真残留的短数字键右邻不会是右括号
+    # （「编号19，」类右邻标点照计）。
+    if raw is not None and hits:
+        _kept2 = []
+        for _k in hits:
+            if _k.isdigit() and len(_k) <= 2:
+                _bad = False
+                _start = 0
+                while True:
+                    _p = folded.find(_k, _start)
+                    if _p < 0:
+                        break
+                    _l = folded[_p - 1] if _p > 0 else ""
+                    _r = folded[_p + len(_k)] if _p + len(_k) < len(folded) else ""
+                    if _l in "([【" and _r in ")]】":
+                        _bad = True
+                        break
+                    _start = _p + 1
+                if _bad:
+                    continue
+            _kept2.append(_k)
+        hits = _kept2
     return hits
 
 
