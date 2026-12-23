@@ -382,6 +382,9 @@ _ORG_BANK_GENERIC_RE = re.compile(r"(?:开户|代收|收款|非税收入代收|�
 # 有/个（国有/个体）、未/之/向（未来/之光/向阳）等兼属内容字的已剔除，
 # 2 字叙述动词（组织/登记/工作/行政等）也剔除（「组织部/登记处/
 # 工作委员会/行政执法局」类真机构实测会被全量表误杀）。
+# R1095：「对」移出全字表——「信息对抗/对立关系」类内容字素（真机构名合法成分），prose「对他/对着」由 PROSE 表兜底。
+# R1095：「与」保留在表（r470 salvage 切分语义依赖），名内连接词形态（「甲乙与股份有限公司」——
+# 右侧为纯后缀、无独立字号）由 _org_strip_hygiene_noise 的纯后缀右侧豁免放行，不再整名拒绝。
 _ORG_CORE_TAIL_JUNK = "的了是在该其已并与及或等被把从对于以则即将这那由我"
 _ORG_INNER_LTD_RE = re.compile(r"[一-龥]{2,12}有限公司")
 
@@ -621,6 +624,23 @@ def _org_strip_hygiene_noise(name: str) -> Optional[str]:
         tail = name[m.end():]
         if _hygiene_clean_tail(tail):
             return tail
+        # R1095：连接词「与」的名内连接词豁免——「中国船舶重工集团海洋
+        # 防务与信息对抗股份有限公司」类注册名（「与」连接两个行业词，
+        # 左侧≥4 字字号形态），整名放行。r470「罗震与济宁市…」左侧 2 字
+        # 人名形态不豁免，照常切分。
+        if m.group() == "与":
+            left = name[:m.start()]
+            if len(left) >= 4 or _ORG_SUFFIX_TAIL_RE.search(left):
+                return name
+        # R1095：连接词「与」右侧若是**纯后缀**（「甲乙与股份有限公司」——
+        # 「与」是名内连接词，整名即合法机构），返回整名放行（调用方
+        # _emit_org 以 None=无法救→拒绝，故此处必须显式还整名）。
+        # 仅限「与」——「把/被/将」等真虚词右侧纯后缀（「分11笔把公司」）
+        # 是 prose 噪声，维持 None=拒绝。r470「与济宁市恒丰物流经营部」
+        # 右侧含独立字号，clean_tail 验过照常切分。
+        if m.group() == "与" and _ORG_SUFFIX_TAIL_RE.search(tail) \
+                and not _ORG_SUFFIX_TAIL_RE.sub("", tail).strip():
+            return name
     return None
 
 
