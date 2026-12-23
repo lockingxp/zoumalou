@@ -1333,11 +1333,24 @@ class RedactionEngine:
         # 「阳光/花园/幸福」类高频词是正常成分（r452 地址系列回归实测）。
         if out:
             from .rules_postprocess import (_org_key_hygiene_bad,
-                                            _ORG_PROSE_MARK_RE)
+                                            _ORG_PROSE_MARK_RE,
+                                            _org_strip_hygiene_noise)
             kept = []
             for c in out:
                 if c.type == "ORG" and _org_key_hygiene_bad(
                         folded.folded[c.start:c.end]):
+                    # R1095：与 rules_org._emit_org 同构——salvage 可救则收窄
+                    # 保留（r470「罗震与济宁市…」→「济宁市恒丰…」）；salvage
+                    # 返回整名（「与」名内连接词豁免）则原样保留。
+                    _clean = _org_strip_hygiene_noise(
+                        folded.folded[c.start:c.end])
+                    if _clean is None:
+                        continue
+                    if _clean != folded.folded[c.start:c.end]:
+                        _ns = folded.folded.index(_clean, c.start)
+                        c = Candidate("ORG", _ns, _ns + len(_clean),
+                                      c.score, c.source)
+                    kept.append(c)
                     continue
                 if c.type == "ADDRESS" and _ORG_PROSE_MARK_RE.search(
                         folded.folded[c.start:c.end]):
