@@ -33,6 +33,12 @@ from .rules_postprocess import (
 from .rules_patterns import (
     RE_ORG,
     RE_ORG_ABBR,
+    RE_ORG_EN_ALIAS,
+    _RE_LAW_FIRM_ABBR,
+    _LAW_FIRM_X_BLOCK,
+    _LAW_FIRM_FULL_BLOCK,
+    _RE_ORG_LEAD_ANCHOR,
+    ORG_SUFFIXES as _ORG_SUFFIX_SET_ALL,
     RE_ORG_CENTER,
     RE_ORG_INDUSTRY,
     RE_ORG_LTD_FULL,
@@ -40,6 +46,8 @@ from .rules_patterns import (
     _ORG_ROOM_NOISE_RE,
     _org_strip_prefix_noise,
     _org_strip_room_noise,
+    _org_guard_words,
+    _ORG_COMMON_WORD_BLOCK,
 )
 from .dictionary import (
     JUDICIAL_STOPWORDS,
@@ -114,6 +122,9 @@ def _org_list_swallow(raw_span: str) -> bool:
         return False
     suf = sum(1 for ln in lines if ln.endswith(_ORG_LIST_SUFFIXES))
     return suf >= 2
+
+
+_ORG_SUFFIX_TUPLE = tuple(sorted(_ORG_SUFFIX_SET_ALL, key=len, reverse=True))
 
 
 def match_org(folded: str, enabled, has_org_suf: bool, legal_protected,
@@ -368,3 +379,76 @@ def match_org(folded: str, enabled, has_org_suf: bool, legal_protected,
         if any(h.start < _e and h.end > _s for h in hits):
             continue
         _emit_org(m)
+
+    # J1129（J-0398）：X所律所简称（铭德所/鸿德所）——左界+词素+黑名单
+    # 三重守卫见 rules_patterns._RE_LAW_FIRM_ABBR 注；评分 0.72（形态
+    # 强，校准后 0.78 自动区）。
+    if "ORG" in enabled:
+        _guard_words = _org_guard_words()
+        from .rules import _HF_DICT_WORDS, _common_words_active
+        _cw = _common_words_active()
+        for m in _RE_LAW_FIRM_ABBR.finditer(folded):
+            _seg = m.group()
+            # 通用机构所整词 containment（阳看守所 ⊃ 看守所）整段拒绝
+            if any(_w in _seg for _w in _LAW_FIRM_FULL_BLOCK):
+                continue
+            # 只认 2 字 X：3 字段直取；4 字段须首字为虚词（贪婪吞了
+            # 「我是铭德所」的「是」）才去首字——非虚词头的 4 字段
+            # （工作日所/阳看守所/蓬莱区所/王飞飞所）整段是跨词碎片，
+            # 去首字只会产出「作日所」类新垃圾，整段拒绝。
+            if len(_seg) == 4:
+                if _seg[0] not in "的了在是和与及为将把被向对从以按据由于至或并报":
+                    continue
+                _x, _xs = _seg[1:3], m.start() + 1
+            else:
+                _x, _xs = _seg[:2], m.start()
+            # 段前边界（trimming 后的实际起点）：前邻非 CJK 或虚词字
+            # 才可起段——「经营场所」的「经」、「注释所」的「识」是跨词
+            # 粘接由此拒绝；「我是铭德所」trimming 后前邻「是」是虚词
+            # 放行。
+            if _xs > 0:
+                _prev = folded[_xs - 1]
+                # 前邻须非汉字（标点/SEP/拉丁/数字是边界；汉字区间判定
+                # 使中文句号「。」不误判为 CJK 粘接）或为虚词字
+                if (_prev != "\x00" and "一" <= _prev <= "鿿"
+                        and _prev not in "的了在是和与及为将把被向对从以按据经由于至或并"):
+                    continue
+            if _x[0] in "的了在是和与及为将把被向对从以按据经由于至或并":
+                continue
+            if "师" in _x or "务" in _x:
+                continue
+            _full = _x + "所"
+            if (_full in _guard_words or _x in _LAW_FIRM_X_BLOCK
+                    or _x in _ORG_COMMON_WORD_BLOCK or _x in _HF_DICT_WORDS
+                    or _x in _cw):
+                continue
+            _s, _e = _xs, _xs + len(_full)
+            if any(h.start < _e and h.end > _s for h in hits):
+                continue
+            hits.append(RuleHit("ORG", _s, _e, _full, 0.72))
+
+    # J1129（J-0398）：英文全称括号别名（Ltd. (Yuanhe)）——与既有
+    # ORG/ADDRESS 命中重叠让位（全称已检出时括注在全名内不重复登记）。
+    if "ORG" in enabled:
+        for m in RE_ORG_EN_ALIAS.finditer(folded):
+            _s, _e = m.start(1), m.end(1)
+            if any(h.start < _e and h.end > _s for h in hits):
+                continue
+            hits.append(RuleHit("ORG", _s, _e, m.group(1), 0.75))
+
+    # J1129（J-0398）：前导词锚点（公司 华腾）——J986 验收线把关联
+    # （blind3 误伤 ≤+3，不过即撤）。评分 0.55：低于 PERSON（0.58/0.60）
+    # 与主路 ORG（0.62），重叠仲裁必让人名/真机构胜出。
+    if "ORG" in enabled:
+        for m in _RE_ORG_LEAD_ANCHOR.finditer(folded):
+            _name = m.group(1)
+            if _name in _ORG_COMMON_WORD_BLOCK or _name in _guard_words:
+                continue
+            if _name[0] in "的了在是和与及为将把被向对从以按据经由于至或并":
+                continue
+            if _name.endswith(_ORG_SUFFIX_TUPLE):
+                continue
+            _s, _e = m.start(1), m.end(1)
+            if any(h.start < _e and h.end > _s for h in hits):
+                continue
+            hits.append(RuleHit("ORG", _s, _e, _name, 0.55))
