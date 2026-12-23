@@ -682,6 +682,20 @@ def find_residual_keys(folded: str, ctx: AuditContext,
             if _real:
                 _kept.append(_k)
         hits = _kept
+    # J1109（rj1108 batch-02）：第五层「行内分隔符拼接幻影」守卫——
+    # normalize_for_key 的 strip_separators 会把「某号3-4层」（层数区间，
+    # 地址主体已脱敏后的保留形态）拼成「某号34层」，泛化纯数字键
+    # 「34」（ADDRESS，假名「滨江」）在拼接串上命中而产物原文并无连续
+    # 34（本轮实证：folded @1283 命中、raw 全角/半角/中文数字全零命中、
+    # 唯一来源是「3-4」删「-」）。纯数字键在 raw 的半角归一（不去分隔
+    # 符）中无连续出现者剔除——真残留的纯数字键在原文中必连续（门牌
+    # 「34号」原文即连续 34），拼接幻影的 raw 是「3-4」形态。非数字键
+    # 不适用（英文连字符拼接属正常形态，另行评估）。
+    if raw is not None and hits:
+        from ..textnorm import _HALFWIDTH_TABLE
+        _raw_hw = raw.translate(_HALFWIDTH_TABLE)
+        hits = [k for k in hits
+                if not (k.isdigit() and len(k) <= 4 and k not in _raw_hw)]
     return hits
 
 
