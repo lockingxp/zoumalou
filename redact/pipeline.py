@@ -465,6 +465,8 @@ class BatchReport:
     stats: Dict[str, int] = field(default_factory=dict)
     detected: Dict[str, List[Tuple[str, str, str, float]]] = field(default_factory=dict)
     review: Dict[str, List[Tuple[str, str, float, str]]] = field(default_factory=dict)
+    # Z-0232：低置信灰区待确认登记（hold/flag 模式；映射表 pending 的批级快照）
+    pending: List[dict] = field(default_factory=list)
     # r86：疑似敏感信息（校验位不过的身份证号等）——未替换，待人工确认
     suspect: Dict[str, List[Tuple[str, float]]] = field(default_factory=dict)
     # r87：因资源不足而降级识别的图片张数（>0 表示可能漏脱，需人工复核）
@@ -618,6 +620,28 @@ class BatchReport:
                         lines.append(f"    …… 另有 {len(items) - 20} 处")
             if not self.write_mapping:
                 lines.append("  （默认不记录原文；请回到源文件逐页核对上述类型）")
+            lines.append("")
+        if self.pending:
+            _pend = [p for p in self.pending if p.get("status") == "pending"]
+            lines.append("--- ⏳ 待确认（低置信灰区，Z-0232）---")
+            if _pend:
+                lines.append("  以下命中处于置信灰区：hold 模式下未自动替换，flag 模式下")
+                lines.append("  已替换但建议复核。请在复核页「待确认组」逐条采纳或放弃。")
+                _by = {}
+                for _p in _pend:
+                    _by.setdefault(_p["type"], []).append(_p)
+                for _t, _items in _by.items():
+                    lines.append(f"  [{ENTITY_LABELS.get(_t, _t)}]  共 {len(_items)} 处")
+                    if self.write_mapping:
+                        for _p in _items[:20]:
+                            _src = "NER" if _p.get("source") == "ner" else "规则"
+                            lines.append(
+                                f"    {_p['original']}"
+                                f"  (置信度 {_p.get('conf', 0):.2f}, {_src})")
+                        if len(_items) > 20:
+                            lines.append(f"    …… 另有 {len(_items) - 20} 处")
+            else:
+                lines.append("  灰区命中均已确认（采纳/放弃）。")
             lines.append("")
         if self.suspect:
             lines.append("--- ⚠ 疑似敏感信息（未自动替换，请人工确认）---")
@@ -2236,6 +2260,9 @@ def run(inputs: Sequence[str], cfg: RedactConfig,
         grp.stats = dict(engine.stats)
         grp.detected = {k: list(v) for k, v in engine.detected.items()}
         grp.review = {k: list(v) for k, v in engine.review.items()}
+        # Z-0232：待确认登记是映射表批级状态（与 review 批级桶同口径，
+        # 每组报告呈现全批待确认组）
+        grp.pending = mapping.pending_list() if mapping is not None else []
         grp.suspect = {k: list(v) for k, v in engine.suspect.items()}
         grp.strategy = cfg.strategy
         grp.write_mapping = should_write
@@ -2273,6 +2300,8 @@ def run(inputs: Sequence[str], cfg: RedactConfig,
                                   if report.secret_bars else grp.secret_bars)
         report.groups.append(root)
 
+    # Z-0232：待确认登记随映射表批级收集（去重：每组同一映射表快照）
+    report.pending = mapping.pending_list() if mapping is not None else []
     report.strategy = cfg.strategy
     # r407：任一输出根映射表保存失败 → 总报告口径同步降级，避免首屏
     # 「已生成映射表」与实际无可用映射表自相矛盾。

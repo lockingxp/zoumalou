@@ -227,6 +227,19 @@ class MainWindowActionsMixin:
         sp_drop.setValue(float(self._advanced["drop_line"]))
         sp_drop.setToolTip("低于此值的候选直接丢弃、连复核都不进。须低于复核线。")
         f.addRow("丢弃线：", sp_drop)
+        # Z-0232：低置信灰区待确认流（默认 off 零行为变化）
+        cb_pending = QComboBox()
+        cb_pending.addItem("关闭（默认，零行为变化）", "off")
+        cb_pending.addItem("标记（照常替换+登记待复核）", "flag")
+        cb_pending.addItem("拦截（灰区不替换，待确认组人工兜底）", "hold")
+        _cur = str(self._advanced.get("pending_triage", "off"))
+        _idx = cb_pending.findData(_cur)
+        cb_pending.setCurrentIndex(_idx if _idx >= 0 else 0)
+        cb_pending.setToolTip(
+            "低置信灰区（校准置信度 0.60~0.75）命中的处置方式。\n"
+            "关闭=灰区照常替换（与历史版本一致）；标记=照常替换但在映射表"
+            "登记待复核；拦截=灰区不替换，进复核页待确认组人工采纳/放弃。")
+        f.addRow("灰区待确认流：", cb_pending)
         # r362：线程数与分片设置入口（用户长期诉求：自主选择几线程/多大分片）
         sp_workers = QSpinBox()
         sp_workers.setRange(0, 64)
@@ -282,6 +295,7 @@ class MainWindowActionsMixin:
                 self._advanced[key] = ck.isChecked()
             self._advanced["low_conf_threshold"] = low
             self._advanced["drop_line"] = drop
+            self._advanced["pending_triage"] = str(cb_pending.currentData())
             # r362：线程/分片数值写入（分片阈值单独存，供 use_shard 判定用）
             self._advanced["max_workers"] = int(sp_workers.value())
             self._advanced["batch_workers"] = int(sp_bworkers.value())
