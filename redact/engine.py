@@ -2302,7 +2302,12 @@ class RedactionEngine:
         """
         import re as _re
         ff = folded.folded
-        covered = [(s.f_start, s.f_end) for s in spans]
+        # J1135 压测：与 _add_org_prefix_spans 同款覆盖图优化（线扫 any
+        # → 字节位查询，语义等价）。
+        cover = bytearray(len(ff))
+        for _s in spans:
+            if _s.f_end > _s.f_start:
+                cover[_s.f_start:_s.f_end] = b"\x01" * (_s.f_end - _s.f_start)
         raw = folded.raw
         for (etype, key), value in list(mapping.entries.items()):
             if etype != "ORG" or not key or len(key) < 2:
@@ -2323,13 +2328,13 @@ class RedactionEngine:
                 fs, fe = folded.from_raw_span(ms, me)
                 if fe <= fs:
                     continue
-                if any(fs < ce and fe > cs for cs, ce in covered):
+                if cover.find(1, fs, fe) != -1:
                     continue
                 raw_text = raw[ms:me]
                 replacement = self._rebuild(raw_text, value, "ORG")
                 spans.append(
                     Span(fs, fe, "ORG", ff[fs:fe], replacement, "known", 1.0))
-                covered.append((fs, fe))
+                cover[fs:fe] = b"\x01" * (fe - fs)
                 self.stats["ORG"] = self.stats.get("ORG", 0) + 1
                 bucket = self.detected.setdefault("ORG", [])
                 if len(bucket) < 200:
@@ -2356,7 +2361,14 @@ class RedactionEngine:
         from .textnorm import normalize_for_key
 
         ff = folded.folded
-        covered = [(s.f_start, s.f_end) for s in spans]
+        # J1135 压测：covered 列表线扫 any() 是 O(前缀出现×span 数)——
+        # 标准 2.5KB 样本实测 31M 次 genexpr（AB +5.8% 吞吐回退热点）。
+        # 改字节覆盖图：标记/查询均 C 级；语义等价——「任一覆盖区间与
+        # [pos, pos+L) 相交」⇔「[pos, pos+L) 内存在已覆盖位」。
+        cover = bytearray(len(ff))
+        for _s in spans:
+            if _s.f_end > _s.f_start:
+                cover[_s.f_start:_s.f_end] = b"\x01" * (_s.f_end - _s.f_start)
         _guard = _org_guard_words()
         _cw = _common_words_active()
         cands = {}
@@ -2383,8 +2395,7 @@ class RedactionEngine:
                     if pos < 0:
                         break
                     start = pos + 1
-                    if any(pos < ce and pos + L > cs
-                           for cs, ce in covered):
+                    if cover.find(1, pos, pos + L) != -1:
                         continue
                     # r955 边界词守卫：CJK 邻接字与端字成词即拒
                     if pos > 0 and ff[pos - 1] != "\x00" \
@@ -2404,7 +2415,7 @@ class RedactionEngine:
             return
         for pos in sorted(cands):
             L, S, P, full_fake = cands[pos]
-            if any(pos < ce and pos + L > cs for cs, ce in covered):
+            if cover.find(1, pos, pos + L) != -1:
                 continue
             pos_in_full = P.find(S)
             slice_v = full_fake[pos_in_full: pos_in_full + L]
@@ -2417,7 +2428,7 @@ class RedactionEngine:
             replacement = self._rebuild(raw_text, value, "ORG")
             spans.append(
                 Span(pos, pos + L, "ORG", text, replacement, "known", 1.0))
-            covered.append((pos, pos + L))
+            cover[pos:pos + L] = b"\x01" * L
             self.stats["ORG"] = self.stats.get("ORG", 0) + 1
             bucket = self.detected.setdefault("ORG", [])
             if len(bucket) < 200:
