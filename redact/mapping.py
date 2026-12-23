@@ -27,7 +27,7 @@ from .dictionary import ORG_SUFFIXES
 from .rules import build_loose_pattern
 from .textnorm import normalize_for_key, rebuild_with_blank_pattern
 
-MAGIC = "REDACT-MAP-1"
+MAGIC = "REDACT-MAP-2"  # J1140：v2=强 KDF+无旧格式兼容；v1 文件读入一律拒绝
 SALT = b"redaction-tool-mapping-v1"
 # r486：机构后缀精确集合（前缀/子串简称归并的守卫用）
 _ORG_SUFFIX_SET = frozenset(ORG_SUFFIXES)
@@ -112,8 +112,9 @@ def _loose_pattern_cached(value: str) -> "re.Pattern[str]":
 # r94：密钥派生算法必须显式、可追溯。旧版 _derive_key 在 scrypt 抛异常时
 # 静默切到 PBKDF2，两个算法派生出的密钥完全不同 —— 加密方降级、解密方
 # 未降级（或反之）时映射表永久解不开，报错还会被误判成「密码错误」。
-KDF_SCRYPT = "scrypt"
-KDF_PBKDF2_LEGACY = "pbkdf2-legacy"
+# J1140（用户令「读路径取消降级选项，不再支持历史旧格式」）：PBKDF2 legacy
+# 分支整体移除，读路径只认 scrypt；v1 旧格式文件（含 XOR 混淆、无头旧固定盐）
+# 一律明确报错，不再多 KDF 轮询——既省一倍派生耗时，也不再掩盖真实失败原因。
 
 
 def restore_text(text: str, mapping: "MappingStore") -> str:
@@ -191,17 +192,20 @@ def restore_ai_text(text: str, mapping: "MappingStore",
 
 
 @lru_cache(maxsize=8)
-def _derive_key(password: str, salt: bytes,
-                kdf: str = KDF_SCRYPT) -> bytes:
-    """按**指定** KDF 派生 32 字节密钥（r94：写路径禁止隐式降级）。
+def _derive_key(password: str, salt: bytes) -> bytes:
+    """scrypt 派生 32 字节密钥（r94 写路径禁止隐式降级；J1140 读路径同样只此一路）。
 
-    scrypt 与 PBKDF2 派生结果不同。r93 起映射表是唯一还原凭据，宁可明确
-    失败，也不能静默产出一个跨机器解不开的文件。写路径只用 scrypt 且失败
-    即抛；读路径按 scrypt -> legacy 依次尝试，以兼容历史降级文件。
+    r93 起映射表是唯一还原凭据，宁可明确失败，也不能静默产出一个跨机器
+    解不开的文件。J1140 起读写两路都只用 scrypt，PBKDF2 legacy 已移除。
 
-    r409：进程级缓存（maxsize=8）。scrypt(n=2^14) 单次约 50ms，而同一进程
-    内 (password, salt, kdf) 几乎恒定——分片批处理每个子进程 loads+dumps 各
-    派生一次，历史映射复核回填再派生，实测占全量测试墙钟 11%（43s/379s）。
+    J1140 强度上调：n 2^14→2^15（r=8、p=1 不变）。用户口径「性能负担得起
+    的情况下，强度越强越好」——本机（2 核 4 线程）实测单次 369ms→752ms、
+    内存 16MB→32MB；r409 缓存使每进程每 (password, salt) 只付一次，交互
+    解锁 <1s 可接受，分片批处理每子进程多付约 0.8s（相对秒级文档处理可
+    负担）。再往上 n=2^16 单次 1.5s，交互与回归墙钟开始可感，故止步 2^15。
+
+    r409：进程级缓存（maxsize=8）。同一进程内 (password, salt) 几乎恒定——
+    分片批处理每个子进程 loads+dumps 各派生一次，历史映射复核回填再派生。
     缓存键含 password，不同密码自然隔离；派生结果是 bytes 不可变，调用方
     无法污染缓存。安全边界：派生密钥驻留进程内存至退出——与 AESGCM 对象
     持有 key 的既有行为一致，不新增泄露面。maxsize 上限防大量不同密码撑爆
@@ -209,16 +213,13 @@ def _derive_key(password: str, salt: bytes,
     不受影响。
     """
     pwd = password.encode("utf-8")
-    if kdf == KDF_PBKDF2_LEGACY:
-        return hashlib.pbkdf2_hmac("sha256", pwd, salt, 200000, 32)
-    if kdf != KDF_SCRYPT:
-        raise ValueError(f"未知 KDF：{kdf}")
     try:
-        # maxmem 显式放宽到 64MiB：OpenSSL 默认上限 32MiB 在部分环境会
-        # 抛 "memory limit exceeded"，正是旧版静默降级的触发源。
+        # maxmem 显式放宽到 128MiB（n=2^15 需 32MiB，留一倍余量）：
+        # OpenSSL 默认上限 32MiB 在部分环境会抛 "memory limit exceeded"，
+        # 正是旧版静默降级的触发源。
         return hashlib.scrypt(
-            pwd, salt=salt, n=2 ** 14, r=8, p=1, dklen=32,
-            maxmem=64 * 1024 * 1024,
+            pwd, salt=salt, n=2 ** 15, r=8, p=1, dklen=32,
+            maxmem=128 * 1024 * 1024,
         )
     except (ValueError, TypeError) as exc:
         raise RuntimeError(
@@ -541,7 +542,9 @@ class MappingStore:
         magic = lines[0].strip()
         body = lines[1] if len(lines) > 1 else ""
         if magic != MAGIC:
-            raise ValueError("映射表格式不正确")
+            raise ValueError(
+                "映射表格式不正确（仅支持 REDACT-MAP-2；"
+                "v1 旧格式已不再受支持，请用历史版本还原后重新脱敏）")
         if body.lstrip().startswith("{"):
             data = json.loads(body)
         else:
@@ -599,90 +602,40 @@ class MappingStore:
 
 
 def _encrypt(payload: bytes, password: str) -> bytes:
-    """AES-256-GCM 加密。
+    """AES-256-GCM 加密（J1140 起取消 XOR 降级写路径，cryptography 为硬依赖）。
 
     r938（J-0319）：每文件随机盐——输出 b"SALT1" + salt(16) + nonce(12)
     + ciphertext。旧格式全部用户共用固定公开盐 SALT，是跨文件的多目标
     预计算攻击面；随机盐后同密码不同文件密钥不同，盐随文件头明文存放
-    （盐非密钥，公开无妨）。读路径按头自动分流，旧文件完全兼容。
+    （盐非密钥，公开无妨）。J1140 起 cryptography 缺失时直接抛 ImportError
+    （_dep_guard 保证其在位）——宁可不写，不再产出仅防误读的弱混淆表。
     """
-    try:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        salt = os.urandom(16)
-        key = _derive_key(password, salt)
-        nonce = os.urandom(12)
-        return (b"SALT1" + salt + nonce
-                + AESGCM(key).encrypt(nonce, payload, None))
-    except ImportError:
-        # 未装 cryptography：退化为密钥流混淆（弱保护，仅防误读）。
-        # r416：映射表是可还原的唯一凭据，弱混淆必须显式告警——
-        # 不能让用户误以为得到了与 AESGCM 同级的保护。
-        import warnings
-        warnings.warn(
-            "cryptography 未安装：映射表以弱混淆（XOR）保存，仅防误读、"
-            "不抗蓄意还原。请安装 cryptography 后重新脱敏以获得 AESGCM 加密。",
-            stacklevel=2)
-        salt = os.urandom(16)
-        key = _derive_key(password, salt)
-        stream = _keystream(key, len(payload))
-        return b"XOR2" + salt + bytes(a ^ b for a, b in zip(payload, stream))
+    salt = os.urandom(16)
+    key = _derive_key(password, salt)
+    nonce = os.urandom(12)
+    return (b"SALT1" + salt + nonce
+            + AESGCM(key).encrypt(nonce, payload, None))
 
 
 def _decrypt(blob: bytes, password: str) -> bytes:
-    if blob[:5] == b"SALT1":
-        # r938（J-0319）：每文件随机盐格式——salt(16)+nonce(12)+ct。
-        from cryptography.exceptions import InvalidTag
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    """解密：只认 SALT1（随机盐 AES-GCM + scrypt 派生），单路无降级。
 
-        salt, nonce, ct = blob[5:21], blob[21:33], blob[33:]
-        last_exc = None
-        for kdf in (KDF_SCRYPT, KDF_PBKDF2_LEGACY):
-            try:
-                key = _derive_key(password, salt, kdf)
-                return AESGCM(key).decrypt(nonce, ct, None)
-            except (InvalidTag, ValueError, TypeError, RuntimeError) as exc:
-                last_exc = exc
-        raise ValueError("密码错误，或映射表已损坏") from last_exc
-
-    if blob[:4] == b"XOR2":
-        # 随机盐弱混淆分支（r938）：与 SALT1 同盐布局，无认证标签。
-        salt = blob[4:20]
-        try:
-            key = _derive_key(password, salt)
-        except RuntimeError:
-            key = _derive_key(password, salt, KDF_PBKDF2_LEGACY)
-        stream = _keystream(key, len(blob) - 20)
-        return bytes(a ^ b for a, b in zip(blob[20:], stream))
-
-    if blob[:4] == b"XOR1":
-        # 旧固定盐弱混淆格式（读兼容）。
-        try:
-            key = _derive_key(password, SALT)
-        except RuntimeError:
-            key = _derive_key(password, SALT, KDF_PBKDF2_LEGACY)
-        stream = _keystream(key, len(blob) - 4)
-        return bytes(a ^ b for a, b in zip(blob[4:], stream))
-
+    J1140（用户令「读路径取消降级选项，不再支持历史旧格式」）：
+    PBKDF2 legacy 轮询、XOR2/XOR1 混淆分支、无头旧固定盐格式全部移除。
+    旧格式文件不再「密码错误」式误报，直接明示不再受支持。
+    """
+    if blob[:5] != b"SALT1":
+        raise ValueError(
+            "不支持的映射表格式：旧格式（v1 及降级混淆）已不再受支持，"
+            "请用历史版本还原后重新脱敏生成新格式映射表")
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    nonce, ct = blob[:12], blob[12:]
-    last_exc = None
-    # 兼容旧版静默降级产出的 PBKDF2 文件；新文件一律 scrypt，格式未变。
-    for kdf in (KDF_SCRYPT, KDF_PBKDF2_LEGACY):
-        try:
-            key = _derive_key(password, SALT, kdf)
-            return AESGCM(key).decrypt(nonce, ct, None)
-        except (InvalidTag, ValueError, TypeError, RuntimeError) as exc:
-            last_exc = exc
-    raise ValueError("密码错误，或映射表已损坏") from last_exc
-
-
-def _keystream(key: bytes, length: int) -> bytes:
-    out = bytearray()
-    counter = 0
-    while len(out) < length:
-        out += hashlib.sha256(key + counter.to_bytes(4, "big")).digest()
-        counter += 1
-    return bytes(out[:length])
+    salt, nonce, ct = blob[5:21], blob[21:33], blob[33:]
+    try:
+        key = _derive_key(password, salt)
+        return AESGCM(key).decrypt(nonce, ct, None)
+    except InvalidTag as exc:
+        raise ValueError("密码错误，或映射表已损坏") from exc
