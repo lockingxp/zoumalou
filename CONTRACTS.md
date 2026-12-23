@@ -63,6 +63,13 @@
 | P2 | 改过未发放必随包；pack 后必跑 --baseline 重设基线 | packer | 事故④/③ |
 | P3 | 只走 PATCH_LEDGER 账本（撞号/分叉可审计） | patch_ledger | 事故⑧ |
 
+## CLI 退出码（cli.py/exitcodes.py）
+
+| # | 契约 | 断言位置 | 来源 |
+|---|---|---|---|
+| E1 | 退出码语义固定：0=SUCCESS/1=RUNTIME_FAILURE/2=USAGE_ERROR/3=FAIL_CLOSED（预留），数值永不复用改义 | redact/exitcodes.py 对照表 | J1136 J-0397① |
+| E2 | 禁猜 stderr：调用方只以退出码判定成败，stderr 文本不构成契约 | exitcodes.py 契约条款 | J1136 J-0397① |
+
 ## 维护规则
 
 - 新契约：随轮次追加（契约+断言位置+来源轮次）
