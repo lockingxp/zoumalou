@@ -226,7 +226,8 @@ def _drop_degenerate_spans(spans: List[Tuple[str, int, int]],
     span（score 1.0，如 secret=Zx9→'Zx9'），短键入映射表后跨文件碰撞
     产生批量伪残留（rj1081 噪声 97%→92%、rj1082 82~84%，≤2 字键 0→8）。
     按类型加最小形态守卫：EMAIL 须含 @、URL 须含 . 或 ://、SECRET ≥4 字；
-    其余类型不设限。规则路不受影响（规则自身带格式校验）。
+    DATE 丢弃纯数字 ≤3 字（J1123，rj1122 幻影残留根因）；其余类型不设限。
+    规则路不受影响（规则自身带格式校验）。
     """
     out: List[Tuple[str, int, int]] = []
     for t, s, e in spans:
@@ -236,6 +237,14 @@ def _drop_degenerate_spans(spans: List[Tuple[str, int, int]],
         if t == "URL" and "." not in text and "://" not in text:
             continue
         if len(text) < _DEGENERATE_MIN_LEN.get(t, 0):
+            continue
+        # J1123（rj1122 残留 11 例）：tagger 偶发把裸 2-3 位数字（「11」/
+        # 「19」/「948」）标成 DATE，建键后经共享映射波及批内其他文件——
+        # 数量「11 个证券账户」、时间「15:38」、CSS「z-index: 11」、
+        # 法名「1933年《证券法》」、假名内部片段均被审计误报为残留，
+        # 而引擎不脱敏这些非日期形态是正确行为。RE_DATE 规则族全要求
+        # 4 位年份，纯数字 ≤3 位不构成任何合法日期形态，tagger 路一律丢弃。
+        if t == "DATE" and len(text) <= 3 and text.isdigit():
             continue
         out.append((t, s, e))
     return out
