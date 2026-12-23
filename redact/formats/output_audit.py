@@ -692,10 +692,13 @@ def find_residual_keys(folded: str, ctx: AuditContext,
     # 「34号」原文即连续 34），拼接幻影的 raw 是「3-4」形态。非数字键
     # 不适用（英文连字符拼接属正常形态，另行评估）。
     if raw is not None and hits:
-        from ..textnorm import _HALFWIDTH_TABLE
-        _raw_hw = raw.translate(_HALFWIDTH_TABLE)
-        hits = [k for k in hits
-                if not (k.isdigit() and len(k) <= 4 and k not in _raw_hw)]
+        # J1118：预判短路——无 len≤4 纯数字键时跳过 translate 与过滤
+        # （J1110 基线 53.3ms 水平，J1109/J1117 守卫零开销）。
+        if any(k.isdigit() and len(k) <= 4 for k in hits):
+            from ..textnorm import _HALFWIDTH_TABLE
+            _raw_hw = raw.translate(_HALFWIDTH_TABLE)
+            hits = [k for k in hits
+                    if not (k.isdigit() and len(k) <= 4 and k not in _raw_hw)]
     # J1117（rj1116 batch-06）：第六层「序号标注」守卫——纯数字超短键
     # （len≤2）的命中落在「(N)」/「【N】」条目编号形态（前邻左括号、
     # 后邻右括号）时不计：编号是列表序号非日期/身份（本轮实证：新闻
@@ -704,25 +707,28 @@ def find_residual_keys(folded: str, ctx: AuditContext,
     # 原样保留，属设计行为）。真残留的短数字键右邻不会是右括号
     # （「编号19，」类右邻标点照计）。
     if raw is not None and hits:
-        _kept2 = []
-        for _k in hits:
-            if _k.isdigit() and len(_k) <= 2:
-                _bad = False
-                _start = 0
-                while True:
-                    _p = folded.find(_k, _start)
-                    if _p < 0:
-                        break
-                    _l = folded[_p - 1] if _p > 0 else ""
-                    _r = folded[_p + len(_k)] if _p + len(_k) < len(folded) else ""
-                    if _l in "([【" and _r in ")]】":
-                        _bad = True
-                        break
-                    _start = _p + 1
-                if _bad:
-                    continue
-            _kept2.append(_k)
-        hits = _kept2
+        # J1118：预判短路——无 len≤2 纯数字键时跳过序号形态检查。
+        if any(k.isdigit() and len(k) <= 2 for k in hits):
+            _kept2 = []
+            for _k in hits:
+                if _k.isdigit() and len(_k) <= 2:
+                    _bad = False
+                    _start = 0
+                    while True:
+                        _p = folded.find(_k, _start)
+                        if _p < 0:
+                            break
+                        _l = folded[_p - 1] if _p > 0 else ""
+                        _r = (folded[_p + len(_k)]
+                              if _p + len(_k) < len(folded) else "")
+                        if _l in "([【" and _r in ")]】":
+                            _bad = True
+                            break
+                        _start = _p + 1
+                    if _bad:
+                        continue
+                _kept2.append(_k)
+            hits = _kept2
     return hits
 
 
