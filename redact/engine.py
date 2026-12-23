@@ -913,6 +913,11 @@ class RedactionEngine:
     def _candidates_uncached(self, folded: FoldedText,
                              cfg: Optional[RedactConfig] = None) -> List[Candidate]:
         from . import rules
+        # R1094 修复：PROSE 动词正则定义在 rules_postprocess（R968 引入时
+        # 误写 rules._ORG_PROSE_MARK_RE → AttributeError 被 engine 吞掉 →
+        # NER 每次降级，ORG prose 路整体失效——r1094 噪声轮实证 139 处
+        # 机构全称残留即此根因）。
+        from .rules_postprocess import _ORG_PROSE_MARK_RE
 
         cfg = cfg if cfg is not None else self.cfg
         out: List[Candidate] = []
@@ -1214,7 +1219,7 @@ class RedactionEngine:
                     # 并集表，长片段「责任人员充分行」不在表内放行建键，
                     # fragment LCS 切片把假名碎片贴到正文（「高级管理
                     # 人员」→「高级管理京州湾分」）。
-                    if etype == "ORG" and rules._ORG_PROSE_MARK_RE.search(text) \
+                    if etype == "ORG" and _ORG_PROSE_MARK_RE.search(text) \
                             and not text.endswith(
                                 ("监事会", "董事会", "股东会", "股东大会",
                                  "委员会", "人大", "政府")):
