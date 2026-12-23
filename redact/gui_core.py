@@ -176,6 +176,7 @@ class MainWindowCoreMixin:
         cfg.pseudonym_randomize = bool(self._advanced["pseudonym_randomize"])
         cfg.low_conf_threshold = float(self._advanced["low_conf_threshold"])
         cfg.drop_line = float(self._advanced["drop_line"])
+        cfg.pending_triage = str(self._advanced.get("pending_triage", "off"))
         # r362：新开关贯通（报告/命名/线程/分片/噪声修复）
         cfg.write_report = bool(self._advanced["write_report"])
         # r465：开关移到第一屏处理选项，读点随迁（高级对话框不再有此项）

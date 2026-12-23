@@ -1658,6 +1658,31 @@ class RedactionEngine:
                         continue
                 kept.append(c)
             cands = kept
+        # Z-0232：低置信灰区待确认流（默认 off 零行为变化）。灰区候选按
+        # 配置 hold（不替换，登记映射表待确认组）或 flag（照常替换+登记）；
+        # 低于丢弃线的直接跳过。标定口径见 redact/confidence.py。分诊在
+        # 仲裁之后：只对将参与替换的胜者候选分类，败者本就不替换。
+        if getattr(_cfg, "pending_triage", "off") != "off":
+            from .confidence import calibrated_conf, triage_class
+            _lo = float(getattr(_cfg, "pending_low", 0.60))
+            _hi = float(getattr(_cfg, "pending_high", 0.75))
+            _kept = []
+            for c in cands:
+                _conf = calibrated_conf(c)
+                _cls = triage_class(_conf, _lo, _hi)
+                if _cls == "drop":
+                    self.stats["PENDING_DROP"] = self.stats.get("PENDING_DROP", 0) + 1
+                    continue
+                if _cls == "pending":
+                    _text_p = folded.folded[c.start: c.end]
+                    _plain_p = (strip_blanks(_text_p) if c.type == "DATE"
+                                else strip_separators(_text_p))
+                    mapping.record_pending(c.type, _plain_p, _conf, c.source)
+                    if _cfg.pending_triage == "hold":
+                        self.stats["PENDING_HELD"] = self.stats.get("PENDING_HELD", 0) + 1
+                        continue
+                _kept.append(c)
+            cands = _kept
         spans: List[Span] = []
         for c in cands:
             text = folded.folded[c.start: c.end]
