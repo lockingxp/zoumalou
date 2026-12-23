@@ -311,6 +311,29 @@ _EN_TITLE_NAME_RE_RAW = re.compile(
     r"(?![A-Za-z])(?!\s+[A-Z][a-z])"
 )
 
+# J1132（J-0399）：bare handle raw 词界模式（ACCOUNT）。
+# 聊天记录/协作工具里的无标签用户名（jenny_ibd/hli03 族，blind3 GT
+# 57 个 handle 形态实测）——fold 删拉丁空格（r731）致 folded 上
+# 「name jenny_ibd」胶连成「namejenny_ibd」，边界环视失效；raw 上
+# 词界可靠（r732 同款结论）。两形态：
+#   ①下划线 handle（jenny_ibd/sunny_hr）：小写字母起头含 ≥1 下划线；
+#   ②字母数字尾（hli03/wanglei01）：小写字母串+2~3 数字尾。
+# 边界环视必须用 ASCII 专用类——Python re 的 \w 含汉字，\w 类会把
+# 「联系jenny_ibd」的汉字左邻误判为词内字符。右边界额外排除
+# 「.2-6 纯字母」（file_name.txt 类扩展名/TLD），句号结尾放行
+# （xiaoc_legal. 是句子结束不是域名）。
+_BARE_HANDLE_TECH_SUFFIXES = (
+    "_id", "_at", "_ts", "_time", "_date", "_count", "_name",
+    "_code", "_type", "_status", "_no", "_num", "_total",
+    "_sum", "_avg", "_min", "_max", "_size", "_len", "_url",
+    "_key", "_path", "_file", "_dir", "_tab", "_col",
+)
+_RE_BARE_HANDLE_RAW = re.compile(
+    r"(?<![A-Za-z0-9_@.\-])[a-z][a-z0-9]{1,11}_[a-z][a-z0-9]{1,11}"
+    r"(?![A-Za-z0-9_@\-]|\.[a-z]{2,6}\b)")
+_RE_ALNUM_HANDLE_RAW = re.compile(
+    r"(?<![A-Za-z0-9_@.\-])[a-z]{3,10}\d{2,3}(?![A-Za-z0-9_@.\-])")
+
 # r945：英文常用名表（源：Veil _EN_FIRST 200 名，剔除 Wei/Ming 类拼音歧义名
 # 与 Tomas 类带变音符名）。裸单名形态（Kevin/Vivian/Lily 后跟小写词或标点，
 # bare 双词与称谓路均不接）与中英混合（Tony 王/Kevin 张）的解药。
@@ -1060,6 +1083,43 @@ class RedactionEngine:
                     continue
                 rule_hits.append(rules.RuleHit("ORG", _fs, _fe, _txt, 0.70))
                 out.append(Candidate("ORG", _fs, _fe, 0.70, "rule"))
+
+        # J1132（J-0399）：bare handle raw 词界召回（ACCOUNT）。
+        # 无标签用户名（jenny_ibd/sunny_hr/hli03 族）——fold 删拉丁空格
+        # 致 folded 胶连（r731），raw 词界可靠（r732 同款结论）。技术字段
+        # 后缀排除表滤数据库列名/变量名（tenant_id/created_at 类，blind3
+        # 模拟实测 FP 主力）。分数 0.80：低于标签路（0.90）与 @handle
+        # （0.85）——同值多路命中仲裁取高，标签优先语义。
+        if "ACCOUNT" in (cfg.enabled or []):
+            for _m in _RE_BARE_HANDLE_RAW.finditer(folded.raw):
+                _v = _m.group(0).lower()
+                if any(_v.endswith(_s) for _s in _BARE_HANDLE_TECH_SUFFIXES):
+                    continue
+                _fs, _fe = folded.from_raw_span(_m.start(), _m.end())
+                if _fe <= _fs:
+                    continue
+                _txt = folded.folded[_fs:_fe]
+                if not _txt:
+                    continue
+                if any(h.start < _fe and h.end > _fs for h in rule_hits
+                       if h.type == "ACCOUNT"):
+                    continue
+                rule_hits.append(rules.RuleHit(
+                    "ACCOUNT", _fs, _fe, _txt, 0.80))
+                out.append(Candidate("ACCOUNT", _fs, _fe, 0.80, "rule"))
+            for _m in _RE_ALNUM_HANDLE_RAW.finditer(folded.raw):
+                _fs, _fe = folded.from_raw_span(_m.start(), _m.end())
+                if _fe <= _fs:
+                    continue
+                _txt = folded.folded[_fs:_fe]
+                if not _txt:
+                    continue
+                if any(h.start < _fe and h.end > _fs for h in rule_hits
+                       if h.type == "ACCOUNT"):
+                    continue
+                rule_hits.append(rules.RuleHit(
+                    "ACCOUNT", _fs, _fe, _txt, 0.80))
+                out.append(Candidate("ACCOUNT", _fs, _fe, 0.80, "rule"))
 
         # 规则已命中的区间：传给重模型(ONNX)作排除区，省掉重复算力
         exclude = [(h.start, h.end) for h in rule_hits]
