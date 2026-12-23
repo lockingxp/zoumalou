@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import argparse
+
+from . import exitcodes
 import os
 import re
 import sys
@@ -389,7 +391,7 @@ def _parse_entities(text: str, include_all: bool) -> List[str]:
         if unknown:
             print("未知的实体类型：%s" % ", ".join(unknown), file=sys.stderr)
             print("可用类型：%s" % ", ".join(ENTITY_LABELS), file=sys.stderr)
-            raise SystemExit(2)
+            raise SystemExit(exitcodes.USAGE_ERROR)
         return wanted
     if include_all:
         return list(ENTITY_LABELS.keys())
@@ -436,7 +438,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"\n共 {len(material.PROFILES)} 类模板 / {len(material.sectors())} 个行业。")
         print("自动判定：--material-routing；手动指定：--material-profile <key>。")
         print("提示：模板只额外启用可选实体，人工复核项不保证自动覆盖。")
-        return 0
+        return exitcodes.SUCCESS
 
     if args.cmd == "types":
         from .config import DEFAULT_ENABLED as _DEF
@@ -445,7 +447,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for k, v in ENTITY_LABELS.items():
             mark = "" if k in _DEF else "  (默认关闭)"
             print("%-16s %s%s" % (k, v, mark))
-        return 0
+        return exitcodes.SUCCESS
 
     if args.cmd == "convert-one":
         from .formats.com_convert import worker_main
@@ -461,7 +463,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from .webgui import launch_web
 
         launch_web(host=args.host, port=args.port, open_browser=not args.no_browser)
-        return 0
+        return exitcodes.SUCCESS
 
     if args.cmd == "restore":
         return _run_restore(args)
@@ -556,7 +558,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _evidence_main(list(args.rest))
 
     parser.print_help()
-    return 1
+    # 不可达防御路（argparse choices 已约束 cmd）；
+    # 语义=用法错误，与 argparse 惯例对齐。
+    return exitcodes.USAGE_ERROR
 
 
 def _cli_callbacks():
@@ -645,7 +649,7 @@ def _run_redact(args) -> int:
                 print(f"机器可读报告：{args.json_report}")
             except (OSError, ValueError) as exc:
                 print(f"机器可读报告写出失败：{type(exc).__name__}")
-                return 1
+                return exitcodes.RUNTIME_FAILURE
         # r222：审计台账（默认关；失败仅提示，不阻断脱敏主流程）。
         if getattr(args, "audit_ledger", ""):
             from . import __version__
@@ -656,7 +660,8 @@ def _run_redact(args) -> int:
                 print(f"审计台账已追加：{args.audit_ledger}")
             except (OSError, ValueError) as exc:
                 print(f"[LEDGER] 台账写入失败：{type(exc).__name__}")
-        return 0 if report.ok_count > 0 or not report.results else 1
+        return (exitcodes.SUCCESS if report.ok_count > 0
+                or not report.results else exitcodes.RUNTIME_FAILURE)
 
     cfg = RedactConfig()
     cfg.strategy = args.strategy
@@ -731,7 +736,7 @@ def _run_redact(args) -> int:
               "但未提供密码。\n"
               "       映射表含原文与假名对应关系，无密码将明文落盘。\n"
               "       请用 --password 提供密码，或去掉映射表开关。", flush=True)
-        return 2
+        return exitcodes.USAGE_ERROR
     # r339：密码强度规则（≥8 位、字母+数字），前端拦截给清晰错误。
     if _map_needs_pw:
         from .mapping import validate_password
@@ -740,20 +745,20 @@ def _run_redact(args) -> int:
             print("[错误] 映射表密码不合格：%s。\n"
                   "       规则：至少 8 位，且同时包含字母和数字（不区分大小写）。"
                   % _pw_err, flush=True)
-            return 2
+            return exitcodes.USAGE_ERROR
     # r392：--reuse-mapping 的目标文件必须存在且可载入，前置拦截给清楚错误。
     if cfg.reuse_mapping:
         if not os.path.isfile(cfg.reuse_mapping):
             print("[错误] --reuse-mapping 指定的映射表不存在：%s"
                   % cfg.reuse_mapping, flush=True)
-            return 2
+            return exitcodes.USAGE_ERROR
         try:
             from .mapping import MappingStore
             MappingStore.load(cfg.reuse_mapping, cfg.password)
         except Exception as exc:
             print("[错误] 历史映射表载入失败（密码不对或文件损坏）：%s"
                   % str(exc)[:120], flush=True)
-            return 2
+            return exitcodes.USAGE_ERROR
     # r173/r196：大批量短生命周期子进程分片（直击 r171 根因）。
     # 小批量（<阈值）仍走下方原进程内 pipeline.run，字节级产物逐字节不变。
     auto_shard = (not getattr(args, "no_batch_shard", False)) and \
@@ -790,7 +795,8 @@ def _run_redact(args) -> int:
         if getattr(args, "audit_ledger", ""):
             print("[LEDGER] 分片批处理模式暂不写审计台账（该路径无完整报告对象；"
                   "台账面向单进程批处理，可用 --no-batch-shard 走进程内路径）")
-        return 0 if done > 0 else 1
+        return (exitcodes.SUCCESS if done > 0
+                else exitcodes.RUNTIME_FAILURE)
 
     log, progress, page_progress = _cli_callbacks()
 
@@ -811,7 +817,7 @@ def _run_redact(args) -> int:
             print(f"机器可读报告：{args.json_report}")
         except (OSError, ValueError) as exc:
             print(f"机器可读报告写出失败：{type(exc).__name__}")
-            return 1
+            return exitcodes.RUNTIME_FAILURE
     # r222：审计台账（默认关；失败仅提示，不阻断脱敏主流程）。
     if getattr(args, "audit_ledger", ""):
         from . import __version__
@@ -822,7 +828,8 @@ def _run_redact(args) -> int:
             print(f"审计台账已追加：{args.audit_ledger}")
         except (OSError, ValueError) as exc:
             print(f"[LEDGER] 台账写入失败：{type(exc).__name__}")
-    return 0 if report.ok_count > 0 or not report.results else 1
+    return (exitcodes.SUCCESS if report.ok_count > 0
+                or not report.results else exitcodes.RUNTIME_FAILURE)
 
 
 def _run_restore(args) -> int:
@@ -837,14 +844,15 @@ def _run_restore(args) -> int:
         report = pipeline.run_restore(args.input, cfg, args.mapping, log=log)
     except Exception as exc:
         print(f"还原失败：{exc}", file=sys.stderr)
-        return 1
+        return exitcodes.RUNTIME_FAILURE
     print()
     print(report.render())
     # r406：与 redact 命令退出码口径对齐——空输入=0（无事可做），
     # 有输入但 0 成功=1。旧实现恒返回 0：还原全失败/全 skipped 时
     # 编排脚本按退出码判定会把「一个都没还原」当成功，进而外发
     # 未还原的脱敏稿（内部核对用途的还原失败被静默吞掉）。
-    return 0 if report.ok_count > 0 or not report.results else 1
+    return (exitcodes.SUCCESS if report.ok_count > 0
+                or not report.results else exitcodes.RUNTIME_FAILURE)
 
 
 if __name__ == "__main__":

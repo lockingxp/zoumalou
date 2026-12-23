@@ -27,8 +27,10 @@ from .rules_person import (
     is_plausible_person_name,
 )
 from .dictionary import (
+    COMPOUND_SURNAMES,
     JUDICIAL_POSITION_WORDS,
     ORG_SUFFIXES,
+    PERSON_FORBIDDEN_CHARS,
     POSITION_WORDS,
     SURNAMES,
 )
@@ -174,12 +176,38 @@ _RESPONSIBLE_VALUE_DENY = frozenset({
     "主持", "召集", "出席", "列明", "载明", "明确", "切实",
     "延期", "提名", "选举", "报告", "书面", "现金", "职务",
     "人数", "组成", "通过", "批准", "审议", "披露",
+    # J1136（J-0360）：广义标签路实测 FP（金测段 4031「法官⏎称谓」——
+    # changelog 行文「主任/总监/律/法官⏎称谓（李主任…）」，标签=法官
+    # 值=称谓）。称谓是术语非人名，入 deny。
+    "称谓",
 })
 
 
 # r612：司法监察系门控——长词优先（书记员先于书记，避免司法词被行政词抢）。
 _GATE_JUDICIAL = re.compile("|".join(
     re.escape(w) for w in sorted(JUDICIAL_POSITION_WORDS, key=len, reverse=True)))
+
+
+# J1136（J-0360，Presidio LemmaContextAwareEnhancer 借鉴）：context 加分制
+# 替代 cue 硬门的**降档半边**——已知 cue（POSITION_WORDS→OFFICER_NAME
+# 0.95、_RESPONSIBLE_TITLE→PERSON 0.92）保持原路；**未知**角色后缀标签
+# （X人/X员/X长/X师/X律/X官/X警/X生/X导/X委/X监）+显式分隔符
+# （：/空白/折叠哨兵；零分隔的紧邻形态属已知 cue 路领地，泛化标签
+# 不接——「小红生了个娃」类跨词误连由此拒绝）→ PERSON 0.70 降档层。
+# 价值：「无 cue 但形态强」的标签栏位真名（r486 实测 is_plausible 字级
+# 守卫拒掉的罕见姓/短名：王醒/綦晓亮类，主路 0.58 拒、本路 0.70 接）。
+# 守卫在 r486 负责人路轻守卫（deny/common/HF/ORG 后缀延伸）之上加
+# **禁用字**检查（泛化标签语境弱于固定标签，了/的/年类禁用字值一律拒）。
+# 验收线：blind3 误伤 ≤+3、噪声 ≥96%。
+_POSITION_WORDS_SET = frozenset(POSITION_WORDS)
+_RESPONSIBLE_TITLE_SET = frozenset(_RESPONSIBLE_TITLE.split("|"))
+_COMPOUND_SURNAMES_SCAN = frozenset(COMPOUND_SURNAMES)
+_SURNAME_FROZEN_SCAN = frozenset("".join(SURNAMES))
+_RE_GENERIC_ROLE_LABEL = re.compile(
+    r"([一-龥]{1,4}(?:人|员|长|师|律|官|警|生|导|委|监))"
+    r"[\x00\s:：]+"
+    r"([一-龥]{2,4})(?![一-龥])"
+)
 
 
 def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
@@ -381,6 +409,63 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
                          or (_lbl + name[:2]) in ORG_SUFFIXES):
                 continue
             hits.append(RuleHit("PERSON", s, e, name, 0.92))
+
+        # J1136（J-0360）：广义角色标签降档路（context 加分制的降档半边，
+        # 已知 cue 的 0.95/0.92 两路保持不变）。0.70 低于主路已知重叠候选
+        # 的让位语义与 r486 轻守卫一致：标签语境是信号但弱于固定标签，
+        # 守卫加禁用字层。
+        for m in _RE_GENERIC_ROLE_LABEL.finditer(folded):
+            _lbl, name = m.group(1), m.group(2)
+            # 已知 cue 让位：POSITION_WORDS（OFFICER_NAME 0.95）与
+            # _RESPONSIBLE_TITLE（负责人路 0.92）已覆盖，不重复登记。
+            if _lbl in _POSITION_WORDS_SET or _lbl in _RESPONSIBLE_TITLE_SET:
+                continue
+            # 标签本身是常用词/高频词典词/deny 词 → 非角色标签
+            # （主持人/监护人/当事人类）。
+            if (_lbl in _common_words_active() or _lbl in _HF_DICT_WORDS
+                    or _lbl in _RESPONSIBLE_VALUE_DENY):
+                continue
+            s, e = m.start(2), m.end(2)
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if name.endswith(tuple(ORG_SUFFIXES)):
+                continue
+            if not _CJK_CHAR_SET.issuperset(name):
+                continue
+            if name in _common_words_active():
+                continue
+            if name[:2] in _common_words_active() and not (
+                    len(name) == 3 and name[1] in GIVEN_TAIL
+                    and name[2] in GIVEN_TAIL
+                    and name[1:] not in _common_words_active()
+                    and name[1:] not in _HF_DICT_WORDS):
+                continue
+            if name in _RESPONSIBLE_VALUE_DENY or name in _HF_DICT_WORDS:
+                continue
+            # 泛化标签语境弱：值含人名禁用字（的/了/与/年/月…）一律拒
+            # （「小红生：了个娃」类跨词误连；复姓整体豁免同 is_plausible）。
+            if len(name) >= 4 and name[:2] in _COMPOUND_SURNAMES_SCAN:
+                pass
+            elif not PERSON_FORBIDDEN_CHARS.isdisjoint(name):
+                continue
+            # 姓氏首字守卫（主路同款纪律）：泛化标签路 blind3 实测 2 FP
+            # （「方医生：先别慌」对话归属、「护士长 夜班」排班表经 known
+            # 传播）——值首字非姓氏即拒（先/夜∉姓表）。代价：表外罕见姓
+            # （綦类）让位主路纪律，不破姓氏预筛基本原则。
+            elif name[0] not in _SURNAME_FROZEN_SCAN \
+                    and name[:2] not in _COMPOUND_SURNAMES_SCAN:
+                continue
+            if _lbl and ((_lbl + name[0]) in ORG_SUFFIXES
+                         or (_lbl + name[:2]) in ORG_SUFFIXES):
+                continue
+            # 同型重叠让位：主路/昵称/负责人路已检的 span 不重复登记——
+            # 本路价值仅在「主路 is_plausible 拒掉的漏检」，对已检 span
+            # 提分无行为意义（同型同假名），且保 digest 逐位不变。
+            if any(h.start < e and h.end > s for h in hits
+                   if h.type == "PERSON"):
+                continue
+            hits.append(RuleHit("PERSON", s, e, name, 0.70))
 
 
 def match_officer(folded: str, cfg, enabled, has_position: bool,
