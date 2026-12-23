@@ -401,6 +401,25 @@ class MappingStore:
         self._by_original.setdefault(key[1], {})[entity_type] = value  # r450：索引
         return value
 
+    def register_alias(self, entity_type: str, original: str,
+                       value: str) -> bool:
+        """J1129（J-0398）：登记一条别名映射（值由调用方从全称假名切片派生）。
+
+        仅在键不存在时写入（幂等）；值须与原文等长且不等于原文（防御，
+        与 r456 _org_alias_slice 切片守卫同族）。同文前缀补召用：
+        星河 → 星河物流股份有限公司假名的同位切片，同源同假值。
+        """
+        key = (entity_type, normalize_for_key(original))
+        if key in self.entries:
+            return False
+        if len(value) != len(original) or value == original:
+            return False
+        self.entries[key] = value
+        self.order.append(key)
+        self._sorted_pairs_cache = None  # r416：写路径失效
+        self._by_original.setdefault(key[1], {})[entity_type] = value  # r450
+        return True
+
     def _contains_registered_key(self, value: str, own_key: str) -> bool:
         """value 是否包含本表任一已注册键（除自身）的归一化字面。
 

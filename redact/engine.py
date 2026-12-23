@@ -1756,6 +1756,16 @@ class RedactionEngine:
         # （超长机构名被 ADDRESS 认走中段、首尾源明文残留），按映射表
         # 已有键补召并让长键覆盖局部误切（详见 _add_known_org_spans）。
         self._add_known_org_spans(folded, mapping, spans)
+        # J1129（J-0398）：同文全称前缀补召——全称已建键、纯字号简称
+        # 裸奔（星河物流股份有限公司 vs 给星河那边发说明）。须在 known
+        # 召回之后：别名值取自本批已注册的全称假名切片。
+        self._add_org_prefix_spans(folded, mapping, spans)
+        # J1129（J-0398）：拉丁 ORG 键 raw 词界召回——fold_text 删拉丁
+        # 空格（r731）把「Shanghai Yuanhe」并成连续 token，known 召回的
+        # 折叠边界守卫（ascii alnum 邻接即拒）在并串上永远拒绝，全称
+        # 内部同串无法捕获（blind3 GT 实证）。raw 上词界可靠（r732 同款
+        # 结论）：\b + 邻接标点守卫（拒 URL/邮箱/路径片段）。
+        self._add_latin_org_raw_spans(folded, mapping, spans)
         # r015：裸字号召回——ORG 键字号 chunk 的 LCS 子串补召（全称
         # 已脱而对话/截断形态里的裸字号残留，r012 P1）。
         self._add_org_fragment_spans(folded, mapping, spans)
@@ -2218,6 +2228,140 @@ class RedactionEngine:
                 bucket = self.detected.setdefault("PERSON", [])
                 if len(bucket) < 200:
                     bucket.append((plain, value, "known", 1.0))
+
+    def _add_latin_org_raw_spans(self, folded: "FoldedText", mapping,
+                                 spans: List[Span]) -> None:
+        """J1129（J-0398）：拉丁 ORG 键 raw 词界召回。
+
+        fold_text 删拉丁空格（r731）把「Shanghai Yuanhe」并成连续
+        token，known 召回的折叠边界守卫（ascii alnum 邻接即拒）在并串
+        上永远拒绝——全称内部同串无法捕获（blind3 GT 实证：Shanghai
+        Yuanhe Logistics Co., Ltd. (Yuanhe) 的 Yuanhe 泄漏）。raw 上词界
+        可靠（r732 同款结论）：正则 \b + 邻接标点守卫（拒 URL/邮箱/
+        路径片段），坐标 from_raw_span 换算，与既有 span 重叠跳过。
+        """
+        import re as _re
+        ff = folded.folded
+        covered = [(s.f_start, s.f_end) for s in spans]
+        raw = folded.raw
+        for (etype, key), value in list(mapping.entries.items()):
+            if etype != "ORG" or not key or len(key) < 2:
+                continue
+            if not key.isascii() or not value:
+                continue
+            # 映射键经 normalize_for_key 大写化（'YUANHE'），raw 保留
+            # 原大小写（'Yuanhe'）——检索须忽略大小写才可命中。
+            pat = _re.compile(
+                r"(?<![A-Za-z0-9])" + _re.escape(key) + r"(?![A-Za-z0-9])",
+                _re.IGNORECASE)
+            for m in pat.finditer(raw):
+                ms, me = m.span()
+                if ms > 0 and raw[ms - 1] in ".@:/+-":
+                    continue
+                if me < len(raw) and raw[me] in ".@:/+-":
+                    continue
+                fs, fe = folded.from_raw_span(ms, me)
+                if fe <= fs:
+                    continue
+                if any(fs < ce and fe > cs for cs, ce in covered):
+                    continue
+                raw_text = raw[ms:me]
+                replacement = self._rebuild(raw_text, value, "ORG")
+                spans.append(
+                    Span(fs, fe, "ORG", ff[fs:fe], replacement, "known", 1.0))
+                covered.append((fs, fe))
+                self.stats["ORG"] = self.stats.get("ORG", 0) + 1
+                bucket = self.detected.setdefault("ORG", [])
+                if len(bucket) < 200:
+                    bucket.append((key, value, "known", 1.0))
+
+    def _add_org_prefix_spans(self, folded: "FoldedText", mapping,
+                              spans: List[Span]) -> None:
+        """J1129（J-0398）：同文全称前缀补召——全称已建键、纯字号简称裸奔。
+
+        星河物流股份有限公司（主规则已检出）与「给星河那边发说明」的
+        裸字号同文并存：主规则只认后缀/行业词锚，2 字纯字号无锚不命中
+        （blind3 GT ORG 泄漏实证，J-0394 证伪后的规则化替代路径）。
+        对每个 ORG span 的 plain P（须有企业后缀可剥，与 J-0390 口径
+        一致），枚举前缀 P[:L]（2≤L≤min(8, len(P)-2)）：前缀在 folded
+        中未被覆盖的出现、过守卫（机构守卫词表/常用词表+r955 边界词
+        守卫）→ 登记别名（值=全称假名同位切片，J-0390 core 归一的对偶：
+        同源同假值）并补 span。同位置多前缀取最长；与既有 span 重叠
+        跳过（覆盖检查随追加动态更新）。
+        """
+        from .rules_patterns import _org_guard_words, _ORG_COMMON_WORD_BLOCK
+        from .rules import _HF_DICT_WORDS, _common_words_active
+        from .rules_role import _CITY_NAME_PREFIXES
+        from .pseudonym import _org_core
+        from .textnorm import normalize_for_key
+
+        ff = folded.folded
+        covered = [(s.f_start, s.f_end) for s in spans]
+        _guard = _org_guard_words()
+        _cw = _common_words_active()
+        cands = {}
+        for sp in spans:
+            if sp.type != "ORG":
+                continue
+            P = strip_separators(sp.text)
+            if len(P) < 5:
+                continue
+            full_fake = mapping.entries.get(("ORG", normalize_for_key(P)))
+            if not full_fake or len(full_fake) != len(P):
+                continue
+            if _org_core(P) == P:  # 无企业后缀可剥 → 非本规则目标
+                continue
+            max_l = min(8, len(P) - 2)
+            for L in range(2, max_l + 1):
+                S = P[:L]
+                if (S in _ORG_COMMON_WORD_BLOCK or S in _guard
+                        or S in _CITY_NAME_PREFIXES):
+                    continue
+                start = 0
+                while True:
+                    pos = ff.find(S, start)
+                    if pos < 0:
+                        break
+                    start = pos + 1
+                    if any(pos < ce and pos + L > cs
+                           for cs, ce in covered):
+                        continue
+                    # r955 边界词守卫：CJK 邻接字与端字成词即拒
+                    if pos > 0 and ff[pos - 1] != "\x00" \
+                            and not ff[pos - 1].isascii():
+                        _lb = ff[pos - 1] + S[0]
+                        if _lb in _HF_DICT_WORDS or _lb in _cw:
+                            continue
+                    if pos + L < len(ff) and ff[pos + L] != "\x00" \
+                            and not ff[pos + L].isascii():
+                        _rb = S[-1] + ff[pos + L]
+                        if _rb in _HF_DICT_WORDS or _rb in _cw:
+                            continue
+                    prev = cands.get(pos)
+                    if prev is None or L > prev[0]:
+                        cands[pos] = (L, S, P, full_fake)
+        if not cands:
+            return
+        for pos in sorted(cands):
+            L, S, P, full_fake = cands[pos]
+            if any(pos < ce and pos + L > cs for cs, ce in covered):
+                continue
+            pos_in_full = P.find(S)
+            slice_v = full_fake[pos_in_full: pos_in_full + L]
+            if not mapping.register_alias("ORG", S, slice_v):
+                continue
+            text = ff[pos: pos + L]
+            value = self._resolve_value("ORG", S, mapping)
+            raw_s, raw_e = folded.to_raw_span(pos, pos + L)
+            raw_text = folded.raw[raw_s:raw_e]
+            replacement = self._rebuild(raw_text, value, "ORG")
+            spans.append(
+                Span(pos, pos + L, "ORG", text, replacement, "known", 1.0))
+            covered.append((pos, pos + L))
+            self.stats["ORG"] = self.stats.get("ORG", 0) + 1
+            bucket = self.detected.setdefault("ORG", [])
+            if len(bucket) < 200:
+                bucket.append((S, value, "known", 1.0))
 
     def _add_known_org_spans(self, folded: "FoldedText", mapping,
                              spans: List[Span]) -> None:
