@@ -1273,6 +1273,25 @@ class MainWindowTabsMixin:
         self.manual_list.setMaximumHeight(96)
         fm.addRow(self.manual_list)
 
+        # Z-0232：待确认组（低置信灰区）。hold 模式下灰区命中未自动替换，
+        # 此处逐条采纳（转 r104 补录管道，重跑替换）或放弃（保持原文）；
+        # flag 模式下已替换，条目带「已替换」前缀提示走表格「授权回填」。
+        self._review_box_pending = QGroupBox("待确认组（低置信灰区，Z-0232）")
+        gp = self._review_box_pending
+        vp = QVBoxLayout(gp)
+        self.pending_list = QListWidget()
+        self.pending_list.setMaximumHeight(120)
+        vp.addWidget(self.pending_list)
+        hp = QHBoxLayout()
+        self.btn_pending_accept = QPushButton("采纳选中（重跑时替换）")
+        self.btn_pending_accept.clicked.connect(self._review_pending_accept)
+        self.btn_pending_dismiss = QPushButton("放弃选中")
+        self.btn_pending_dismiss.clicked.connect(self._review_pending_dismiss)
+        hp.addWidget(self.btn_pending_accept)
+        hp.addWidget(self.btn_pending_dismiss)
+        hp.addStretch(1)
+        vp.addLayout(hp)
+
         self.review_log = QTextEdit()
         self.review_log.setReadOnly(True)
         self.review_log.setFont(QFont("Consolas", 9))
