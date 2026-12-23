@@ -102,6 +102,7 @@ class MainWindow(MainWindowCoreMixin, MainWindowTabsMixin,
             "pseudonym_randomize": _dc.pseudonym_randomize,
             "low_conf_threshold": _dc.low_conf_threshold,
             "drop_line": _dc.drop_line,
+            "pending_triage": _dc.pending_triage,
             # r362：报告/命名/线程/分片与噪声修复开关
             "write_report": _dc.write_report,
             "max_workers": _dc.max_workers,

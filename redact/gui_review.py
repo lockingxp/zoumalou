@@ -144,7 +144,10 @@ class MainWindowReviewMixin:
         pwd = self.ed_review_pwd.text()
 
         def fn(log, progress, cancel, page_progress=None):
-            return review_mod.load_review_pairs(map_path, pwd)
+            pairs = review_mod.load_review_pairs(map_path, pwd)
+            # Z-0232：灰区待确认登记随表载入（旧版表 -> 空列表）
+            pending = review_mod.load_pending_entries(map_path, pwd)
+            return pairs, pending
 
         w = Worker(fn, self)
         w.finished.connect(self._on_worker_finished)
@@ -156,16 +159,25 @@ class MainWindowReviewMixin:
         w.start()
 
 
-    def _review_load_done(self, pairs) -> None:
+    def _review_load_done(self, result) -> None:
         from . import review_enhance
 
         self._release_review_worker()
         self.btn_review_load.setEnabled(True)
-        if not pairs:
+        if isinstance(result, tuple):
+            pairs, pending = result
+        else:  # 兼容旧信号签名（仅 pairs）
+            pairs, pending = result, []
+        if not pairs and not pending:
             QMessageBox.information(self, "提示", "该映射表没有可复核条目。")
             return
         self.review_pairs = pairs
         self.review_manuals = []
+        # Z-0232：待确认组数据与渲染（entries 缺失判定 hold/flag 形态）
+        self._pending_entries = set(
+            (p.type, p.original) for p in pairs)
+        self.review_pending = list(pending)
+        self._review_pending_render()
         # r149：每次载入新映射表，清空上轮 AI 建议（AI 仅辅助，不跨案卷残留）。
         self.review_ai_suggestions = {}
         self.btn_review_ai_apply.setEnabled(False)
@@ -637,6 +649,75 @@ class MainWindowReviewMixin:
         return [review_mod.ReviewPair(type=p.type, original=p.original,
                                      pseudonym=p.pseudonym)
                 for p in self.review_pairs]
+
+    # ---------------- Z-0232：待确认组 ----------------
+    def _review_pending_render(self) -> None:
+        """待确认组列表渲染；entries 有键 = flag（已替换），无键 = hold（未替换）。"""
+        if not hasattr(self, "pending_list"):
+            return
+        self.pending_list.clear()
+        for p in getattr(self, "review_pending", []):
+            if p.get("status") != "pending":
+                continue
+            from .config import ENTITY_LABELS
+            lab = ENTITY_LABELS.get(p["type"], p["type"])
+            src = "NER" if p.get("source") == "ner" else "规则"
+            flag = "已替换" if (p["type"], p["original"]) in getattr(
+                self, "_pending_entries", set()) else "未替换"
+            self.pending_list.addItem(
+                f"[{flag}] [{lab}] {p['original']}"
+                f"  (置信度 {p.get('conf', 0):.2f}, {src})")
+
+    def _review_pending_selected(self) -> list:
+        rows = sorted({i.row() for i in self.pending_list.selectedIndexes()})
+        pend = [p for p in getattr(self, "review_pending", [])
+                if p.get("status") == "pending"]
+        return [pend[r] for r in rows if 0 <= r < len(pend)]
+
+    def _review_pending_accept(self) -> None:
+        from . import review as review_mod
+
+        sel = self._review_pending_selected()
+        if not sel:
+            QMessageBox.information(self, "提示", "请先选中待确认条目。")
+            return
+        entries = getattr(self, "_pending_entries", set())
+        held = [p for p in sel if (p["type"], p["original"]) not in entries]
+        flagged = [p for p in sel if (p["type"], p["original"]) in entries]
+        for p in held:
+            # hold 形态：未替换——转 r104 补录管道，重跑时按类型生成假名替换
+            self.review_manuals.append(
+                review_mod.ManualEntry(type=p["type"], original=p["original"],
+                                       pseudonym=""))
+            p["status"] = "accepted"
+        for p in flagged:
+            # flag 形态：已替换——采纳即保持现假名，无动作
+            p["status"] = "accepted"
+        self._review_pending_render()
+        self._review_manual_render()
+        if held:
+            self._review_log(
+                f"已采纳 {len(held)} 条未替换待确认（转补录管道）；"
+                "点「应用复核并重跑」生效。")
+        if flagged:
+            self._review_log(
+                f"{len(flagged)} 条已替换（flag）待确认保持现假名；"
+                "如需还原请在上方表格该行选「授权回填」。")
+
+    def _review_pending_dismiss(self) -> None:
+        sel = self._review_pending_selected()
+        if not sel:
+            QMessageBox.information(self, "提示", "请先选中待确认条目。")
+            return
+        entries = getattr(self, "_pending_entries", set())
+        held = [p for p in sel if (p["type"], p["original"]) not in entries]
+        for p in sel:
+            p["status"] = "dismissed"
+        self._review_pending_render()
+        self._review_log(
+            f"已放弃 {len(sel)} 条待确认。"
+            + ("未替换条目保持原文（hold）；" if held else "")
+            + "已替换条目（flag）保持现假名，如需还原请用表格「授权回填」。")
 
     # ---------------- r104：人工补录 ----------------
 
