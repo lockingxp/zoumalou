@@ -1200,6 +1200,41 @@ def _strip_dangerous_catalog(writer) -> None:
         pass
 
 
+def _clean_pdf_metadata(writer, cfg) -> None:
+    """r1101（J-0396 核验实证）：clean_metadata=True 时清除产物 PDF 的源元数据。
+
+    7.x ``clone_from`` 会把源文档 /Info 字典与 /Catalog /Metadata（XMP）
+    整体克隆进产物——作者/标题/主题/创建程序直接残留（J1101 探针
+    _j1101_pdfmeta_probe.py 实证：文本层已脱敏，/Info 四字段全残留，
+    且审计 _read_pdf 只读文本层，该通道对自检不可见）。本函数：
+      * /Info 全字段删除（含源 /Producer——产物的 Producer 由 pypdf
+        写盘时自行重建，无需保留源值）；
+      * /Catalog /Metadata（XMP 流）整删——XMP 是 /Info 之外的第二个
+        元数据载体，作者/标题同样可入 XMP。
+    clean_metadata=False（用户显式选择保留元数据）时不动，审计侧仍会
+    如实上报元数据残留（见 output_audit._read_pdf 的元数据纳入）。
+    还原流程（restore_pdf）不调用：其输入已是清理后的脱敏件，且还原
+    语义是忠实重建文本内容。失败不阻断脱敏主流程（尽力而为，与
+    _strip_dangerous_catalog 同口径）。
+    """
+    if not getattr(cfg, "clean_metadata", False):
+        return
+    try:
+        info = getattr(writer, "_info", None)
+        obj = info.get_object() if info is not None else None
+        if obj is not None:
+            for key in list(obj.keys()):
+                del obj[key]
+    except Exception:
+        pass
+    try:
+        root = writer._root_object
+        if "/Metadata" in root:
+            del root["/Metadata"]
+    except Exception:
+        pass
+
+
 def detect_signature_fields(reader) -> int:
     """J-0004：检测 PDF 中是否含数字签名字段（脱敏改写会使签名失效）。
 
@@ -1632,6 +1667,9 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
         # J1017（J-0370）：文档级危险对象清理（/OpenAction//Names JS//
         # AcroForm）——7.x clone_from 整体克隆 catalog，页级剥离不覆盖。
         _strip_dangerous_catalog(writer)
+        # r1101（J-0396）：源 /Info 与 XMP 元数据清理（clean_metadata 承诺
+        # 在 PDF 路径兑现；J1101 探针实证 clone_from 四字段残留）。
+        _clean_pdf_metadata(writer, cfg)
 
     with open(dst, "wb") as fh:
         writer.write(fh)

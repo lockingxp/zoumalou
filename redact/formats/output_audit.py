@@ -216,17 +216,34 @@ def build_audit_context(mapping) -> AuditContext:
 
 
 def _read_pdf(path: str) -> str:
-    """抽取 PDF 文本层（pypdf 已是工程既有依赖，不新增依赖）。
+    """抽取 PDF 文本层 + /Info 元数据值（pypdf 已是工程既有依赖，不新增依赖）。
 
     r98：用 PdfReader 的上下文管理器，退出时释放解析缓存与 BytesIO 流，
     避免大批量 PDF 产物自检时解析对象一直存活推高峰值内存。
+    r1101（J-0396）：/Info 的 PII 承载字段（/Author /Title /Subject
+    /Creator /Keywords）与文本层一并纳入自检——clone_from 会让源元数据
+    残留产物（J1101 探针实证四字段全残留），只查文本层时该泄漏通道对
+    自检不可见。元数据值作独立块（\x01 哨兵分隔，与 r523 块边界同口径）
+    拼进被检文本；clean_metadata=True（默认）时写端已清空，此处通常为
+    空不产生命中；用户显式关闭元数据清理时残留照实上报（审计诚实优先
+    于配置迁就）。/Producer 与日期类样板字段不纳入——空白 PDF 的默认
+    /Producer='pypdf' 会把「无文本层」判定顶成非空文本（r98 空白 PDF
+    回归实证），且两者从不承载 PII。
     """
     from pypdf import PdfReader
 
     try:
         with PdfReader(path) as reader:
-            return "\n".join(page.extract_text() or ""
-                             for page in reader.pages)
+            parts = [page.extract_text() or "" for page in reader.pages]
+            meta = reader.metadata
+            if meta:
+                pii_keys = ("/Author", "/Title", "/Subject",
+                            "/Creator", "/Keywords")
+                vals = [str(meta[k]) for k in pii_keys
+                        if meta.get(k)]
+                if vals:
+                    parts.append("\x01".join(vals))
+            return "\n".join(parts)
     except Exception as exc:
         # 第三方解析器可能抛 PdfReadError / FileNotDecryptedError / ValueError
         # 等多种类型；统一转成**可见**的自检失败，不吞掉、不假装通过。
@@ -627,6 +644,16 @@ def find_residual_keys(folded: str, ctx: AuditContext,
             if cover is None:
                 # r969：首个非碰撞键触发构建，全循环共享
                 cover = _pseudo_cover_map(folded, ctx)
+            # r1096（J1096 fix_residual）：掩码边界守卫——命中区间与任一
+            # 假名覆盖区间重叠者不计。真残留由纯原文字符组成（假名区间
+            # 内是假值字符）；「位于+某某路某号」的「于某」类跨边界命中
+            # 必含假名字符，是拼接幻影非泄漏（rj1095 batch-01 实证：
+            # 键「于某」误报于地址掩码「某某路某号」+ 前字「位于」的于）。
+            # 碰撞键不走此过滤（r755 降级 suspect 路径保留）。
+            positions = [p for p in positions
+                         if 1 not in cover[p:p + len(key)]]
+            if not positions:
+                continue
             if _fully_covered(folded, ctx, key, positions, cover):
                 continue
         elif _fully_covered(folded, ctx, key, positions):
@@ -655,6 +682,53 @@ def find_residual_keys(folded: str, ctx: AuditContext,
             if _real:
                 _kept.append(_k)
         hits = _kept
+    # J1109（rj1108 batch-02）：第五层「行内分隔符拼接幻影」守卫——
+    # normalize_for_key 的 strip_separators 会把「某号3-4层」（层数区间，
+    # 地址主体已脱敏后的保留形态）拼成「某号34层」，泛化纯数字键
+    # 「34」（ADDRESS，假名「滨江」）在拼接串上命中而产物原文并无连续
+    # 34（本轮实证：folded @1283 命中、raw 全角/半角/中文数字全零命中、
+    # 唯一来源是「3-4」删「-」）。纯数字键在 raw 的半角归一（不去分隔
+    # 符）中无连续出现者剔除——真残留的纯数字键在原文中必连续（门牌
+    # 「34号」原文即连续 34），拼接幻影的 raw 是「3-4」形态。非数字键
+    # 不适用（英文连字符拼接属正常形态，另行评估）。
+    if raw is not None and hits:
+        # J1118：预判短路——无 len≤4 纯数字键时跳过 translate 与过滤
+        # （J1110 基线 53.3ms 水平，J1109/J1117 守卫零开销）。
+        if any(k.isdigit() and len(k) <= 4 for k in hits):
+            from ..textnorm import _HALFWIDTH_TABLE
+            _raw_hw = raw.translate(_HALFWIDTH_TABLE)
+            hits = [k for k in hits
+                    if not (k.isdigit() and len(k) <= 4 and k not in _raw_hw)]
+    # J1117（rj1116 batch-06）：第六层「序号标注」守卫——纯数字超短键
+    # （len≤2）的命中落在「(N)」/「【N】」条目编号形态（前邻左括号、
+    # 后邻右括号）时不计：编号是列表序号非日期/身份（本轮实证：新闻
+    # 列表「联合政府 (19)」的序号 19 被 DATE 键「19」（跨文件日期片段
+    # 误召建键）命中，报「高置信残留：日期×1」；序号在源与产物中均
+    # 原样保留，属设计行为）。真残留的短数字键右邻不会是右括号
+    # （「编号19，」类右邻标点照计）。
+    if raw is not None and hits:
+        # J1118：预判短路——无 len≤2 纯数字键时跳过序号形态检查。
+        if any(k.isdigit() and len(k) <= 2 for k in hits):
+            _kept2 = []
+            for _k in hits:
+                if _k.isdigit() and len(_k) <= 2:
+                    _bad = False
+                    _start = 0
+                    while True:
+                        _p = folded.find(_k, _start)
+                        if _p < 0:
+                            break
+                        _l = folded[_p - 1] if _p > 0 else ""
+                        _r = (folded[_p + len(_k)]
+                              if _p + len(_k) < len(folded) else "")
+                        if _l in "([【" and _r in ")]】":
+                            _bad = True
+                            break
+                        _start = _p + 1
+                    if _bad:
+                        continue
+                _kept2.append(_k)
+            hits = _kept2
     return hits
 
 
