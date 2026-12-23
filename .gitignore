@@ -13,3 +13,11 @@ _patch_baseline/snapshot/assets/
 
 # r933（外部审计）：feedback 训练样本含原文片段明文，严禁入库/入网盘
 feedback_data/
+
+# J1084：测试运行残留日志与临时探针产物不入库
+_fast_*.log
+_full_*.log
+_j*_evil*.pdf
+_tmp_j*/
+
+_tmp_r*/

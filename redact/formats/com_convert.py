@@ -46,6 +46,33 @@ DEFAULT_RETRY = 1
 # Excel → xlsx（51）；PPT → pptx（24）。
 _FILE_FORMAT = {"word": 16, "word-back": 0, "sheet": 51, "presentation": 24}
 
+
+def _plausible_ole(src: str) -> bool:
+    """J-0375：COM 前验 OLE2 结构——损坏/伪造文件不交 WPS。
+
+    r473 测试夹具曾以 72 字节假 OLE（签名+64 零）喂 COM，WPS 打开时弹
+    「文件损坏提示」模态框（DisplayAlerts=0 管不住 WPS 的修复对话），
+    既阻塞自动化又在用户桌面留下弹窗。pipeline._sniff_is_ole 只看前 4
+    字节签名，假文件照样过关。这里用 olefile 实开并列举流作结构校验：
+    能打开且有流才允许 COM；损坏/截断文件返回 False，调用方回退纯
+    Python 字节码路径（无模态框、零弹窗）。olefile 缺失时放行（保持
+    原行为，预检不得造成功能回退）。
+    """
+    if not src.lower().endswith((".doc", ".wps", ".xls", ".ppt")):
+        # word-back 源是 docx（ZIP），不经此校验
+        return True
+    try:
+        import olefile  # type: ignore
+    except ImportError:
+        return True
+    try:
+        if os.path.getsize(src) < 512:  # OLE 最小扇区即 512 字节
+            return False
+        with olefile.OleFileIO(src) as ole:
+            return bool(ole.listdir())
+    except Exception:
+        return False
+
 # r819（e2e 实测失败根因）：COM 转换产物 docProps/core.xml 的
 # dcterms:created/modified 由 Word/WPS 在保存时写入**当前时间**——同一
 # 输入每次转换字节不同，击穿「默认链路产物逐字节不变」可复现门禁
@@ -68,8 +95,9 @@ def _normalize_core_timestamps(dst: str) -> None:
         （KSOProductBuildVer 类构建指纹）。
     不归一则同一输入每次转换字节不同，击穿产物逐字节可复现门禁
     （e2e 实测两次摘要不同、唯一差异文件即转换件）。rsid/paraId/GUID 均为
-    编辑会话派生的非语义元数据，剥离不影响文档内容与版式；zip 其余部件
-    （含 ZipInfo 时间）原样复制，失败不抛（可用性优先）。
+    编辑会话派生的非语义元数据，剥离不影响文档内容与版式；r953 起 ZipInfo
+    条目时间一并固定为常数（原「原样复制」取舍经实测仍击穿 e2e 字节门禁），
+    失败不抛（可用性优先）。
     """
     _RSID_RE = re.compile(rb'\s+w:rsid w:val="[0-9A-Fa-f]+"')
     _PARAID_RE = re.compile(rb'\s+w14:paraId="[0-9A-Fa-f]+"')
@@ -79,6 +107,11 @@ def _normalize_core_timestamps(dst: str) -> None:
             items = [(i, zin.read(i.filename)) for i in zin.infolist()]
         with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
             for info, data in items:
+                # r953：ZipInfo 时间原样复制会让转换件每次保存字节不同
+                # （zip 条目时间=当前时间），同样击穿产物逐字节可复现
+                # 门禁——与 core.xml 归一同理固定为常数时间戳（zip 时间
+                # 非语义元数据，固定不影响可用性）。
+                info.date_time = (1980, 1, 1, 0, 0, 0)
                 low = info.filename.lower()
                 if low.endswith("docprops/core.xml"):
                     data = _CORE_TS_RE.sub(
@@ -127,6 +160,9 @@ def _dispatch_app(kind: str):
 def convert_one_inprocess(src: str, dst: str, kind: str = "word") -> bool:
     """进程内单文件转换（供 worker 子进程调用；主流程不要直接调）。"""
     if os.name != "nt":
+        return False
+    if not _plausible_ole(src):
+        # J-0375：损坏/伪造 OLE 不交 WPS——避免「文件损坏提示」模态框
         return False
     app = None
     try:
@@ -443,6 +479,11 @@ def convert_one(src: str, dst: str, kind: str = "word",
     口径：超时重试大概率仍超时，白等 2×timeout）。绝不抛异常到主流程。
     """
     if os.name != "nt":
+        return False, False
+    if not _plausible_ole(src):
+        # J-0375：worker 子进程入口同样拦截，双保险（直接调 worker 也安全）
+        if log:
+            log("OLE 结构校验失败，跳过 COM 转换（避免损坏文档弹窗）")
         return False, False
     state = _run_worker(src, dst, kind, timeout)
     attempt = 0

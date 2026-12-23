@@ -255,6 +255,12 @@ class MappingStore:
         # 0.19ms@2000 条 → 3 万条约 2.9ms，累计分钟级）。改为索引直查。
         # 结构：normalized_original -> {entity_type: pseudonym}
         self._by_original: Dict[str, Dict[str, str]] = {}
+        # Z-0232：低置信灰区待确认登记表（hold/flag 模式下由引擎写入）。
+        # 键 (type, normalized_original) -> {"conf", "source", "status"}；
+        # status: pending（待人工确认）/ accepted（已采纳，转 manual_keys）/
+        # dismissed（已放弃）。hold 模式下这些键不进 entries（不替换），
+        # 采纳后经 r104 补录管道（manual_keys）重跑补缺。
+        self.pending: Dict[Tuple[str, str], dict] = {}
 
     # ------------------------------------------------------------ 查询/创建
 
@@ -268,6 +274,39 @@ class MappingStore:
         for (etype, _key) in self.entries:
             counts.setdefault(etype, set()).add(_key)
         return {t: len(s) for t, s in counts.items()}
+
+    # ------------------------------------------------------------ 待确认组（Z-0232）
+
+    def record_pending(self, entity_type: str, original: str,
+                       conf: float, source: str) -> bool:
+        """登记一条灰区待确认命中（已存在时幂等，保留原登记）。"""
+        key = (entity_type, normalize_for_key(original))
+        if key not in self.pending:
+            self.pending[key] = {
+                "conf": round(float(conf), 4),
+                "source": str(source),
+                "status": "pending",
+            }
+            return True
+        return False
+
+    def set_pending_status(self, entity_type: str, original: str,
+                           status: str) -> bool:
+        """更新待确认条目状态（accepted / dismissed / pending）。"""
+        key = (entity_type, normalize_for_key(original))
+        if key not in self.pending:
+            return False
+        self.pending[key]["status"] = status
+        return True
+
+    def pending_list(self, status: Optional[str] = None) -> list:
+        """待确认条目列表（保持登记序）；可按状态过滤。"""
+        out = []
+        for (t, o), meta in self.pending.items():
+            if status is not None and meta.get("status") != status:
+                continue
+            out.append({"type": t, "original": o, **meta})
+        return out
 
     def sorted_pairs(self) -> list:
         """按假名长度降序的条目表（restore 宽松匹配要求长假名优先）。
@@ -362,6 +401,25 @@ class MappingStore:
         self._by_original.setdefault(key[1], {})[entity_type] = value  # r450：索引
         return value
 
+    def register_alias(self, entity_type: str, original: str,
+                       value: str) -> bool:
+        """J1129（J-0398）：登记一条别名映射（值由调用方从全称假名切片派生）。
+
+        仅在键不存在时写入（幂等）；值须与原文等长且不等于原文（防御，
+        与 r456 _org_alias_slice 切片守卫同族）。同文前缀补召用：
+        星河 → 星河物流股份有限公司假名的同位切片，同源同假值。
+        """
+        key = (entity_type, normalize_for_key(original))
+        if key in self.entries:
+            return False
+        if len(value) != len(original) or value == original:
+            return False
+        self.entries[key] = value
+        self.order.append(key)
+        self._sorted_pairs_cache = None  # r416：写路径失效
+        self._by_original.setdefault(key[1], {})[entity_type] = value  # r450
+        return True
+
     def _contains_registered_key(self, value: str, own_key: str) -> bool:
         """value 是否包含本表任一已注册键（除自身）的归一化字面。
 
@@ -444,12 +502,20 @@ class MappingStore:
             if (t, o) in self.manual_keys:
                 item["manual"] = 1
             pairs.append(item)
-        return {
+        data = {
             "magic": MAGIC,
             "encrypted": False,
             "session_salt": self.session_salt,
             "pairs": pairs,
         }
+        # Z-0232：灰区待确认登记随表落盘（复核页待确认组数据源）。
+        # 与 entries 同敏感级（含原文），加密口径沿用整表。
+        if self.pending:
+            data["pending"] = [
+                {"type": t, "original": o, **meta}
+                for (t, o), meta in self.pending.items()
+            ]
+        return data
 
     def dumps(self) -> str:
         data = self.to_plain_dict()
@@ -502,6 +568,14 @@ class MappingStore:
             # r104：重建人工补录标记（旧版文件无此字段 -> 空集合，兼容）
             if item.get("manual"):
                 store.manual_keys.add(key)
+        # Z-0232：回读灰区待确认登记（旧版文件无此字段 -> 空表，兼容）
+        for item in data.get("pending", []):
+            key = (item["type"], normalize_for_key(item["original"]))
+            store.pending[key] = {
+                "conf": float(item.get("conf", 0.0)),
+                "source": str(item.get("source", "")),
+                "status": str(item.get("status", "pending")),
+            }
         return store
 
     @classmethod

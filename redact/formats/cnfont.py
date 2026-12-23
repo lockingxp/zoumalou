@@ -35,6 +35,13 @@ WINDOWS_FONT_NAMES: Tuple[str, ...] = (
 # 0x00010000 且 reportlab 5.1.0 注册成功；Noto Sans CJK 的 .ttc/.otf 是
 # OTTO/CFF，不能进这一组（会被 TTFError 拒绝）。
 _LINUX_TTF_GLOBS: Tuple[str, ...] = (
+    # r952：国标/CESI 系优先——DroidSansFallbackFull 经 reportlab 嵌入后
+    # ASCII 字形提取全丢（pdfium 实测「ABC123测试456」→「测试」），会静默
+    # 吞掉 clean 模式重绘的数字假值（电话/证号/身份证假名全空）。国标楷体、
+    # CESI 宋/黑实测中文与 ASCII 均逐字保留。
+    "/usr/share/fonts/gb/*.ttf",
+    "/usr/share/fonts/cesi/*.TT[F]",
+    "/usr/share/fonts/cesi/*.ttf",
     "/usr/share/fonts/truetype/wqy/*.ttc",
     "/usr/share/fonts/truetype/wqy/*.ttf",
     "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",

@@ -134,13 +134,33 @@ def stitch_spans(folded_a: FoldedText, folded_b: FoldedText,
 
 
 def merge_stitch(spans: Sequence[Span], stitch: Sequence[Span]) -> List[Span]:
-    """缝合片段优先：与缝合重叠的块内候选丢弃，其余原样保留。"""
+    """缝合片段与块内候选重叠时**长者优先**，其余原样保留。
+
+    r453 原口径「缝合优先」假设跨块补全的实体总是更完整——r963 实证
+    反例：地址「山东省烟台市蓬莱区南王街道半岛蓝庭2号」（18 字，块内
+    完整命中）被缝合窗口的 13 字短匹配（RE_ADDRESS 在 16 字窗口内
+    「街道」处提前终止，窗口截掉了「号」无法回溯到完整门牌）挤掉，
+    产物残留「道半岛蓝庭2号」。缝合窗口有 16 字硬上限，窗口内的长
+    实体匹配必然被截断——**缝合片段不长于块内片段时块内胜**，只有
+    缝合严格更长（真腰斩补全）才让位。等长时保持 r453 缝合优先
+    （腰斩场景两侧块内各半，行为不变）。
+    """
     if not stitch:
         return list(spans)
-    out = list(stitch)
+    # 缝合 span：与重叠块内片段严格更长时丢弃（块内胜）
+    kept_stitch = []
+    for t in stitch:
+        t_len = t.f_end - t.f_start
+        max_inner = max((s.f_end - s.f_start for s in spans
+                         if not (s.f_end <= t.f_start or s.f_start >= t.f_end)),
+                        default=0)
+        if max_inner > t_len:
+            continue  # 块内严格更长：缝合短匹配让位
+        kept_stitch.append(t)
+    out = list(kept_stitch)
     for s in spans:
         if any(not (s.f_end <= t.f_start or s.f_start >= t.f_end)
-               for t in stitch):
+               for t in kept_stitch):
             continue
         out.append(s)
     return out

@@ -157,6 +157,19 @@ _ORG_FRAG_WORD_BLOCK = frozenset((
     "电话", "联系", "联系电话", "材料", "清单", "序号", "争议", "建议",
     "客户", "退款", "账户", "提交", "供应", "精密", "卫生", "劳动",
     "上周", "诉讼", "最高", "管理", "诉讼费退",
+    # r964 审计 P2（财报/政采语料可读性崩塌实证）：表格串行垃圾键
+    # 「公司联系方式公司」的 chunk 片段「联系方式」经 2-gram 召回把正文
+    # 全部「联系方式」换成地名串（线缆年报 L83/L91 两处+「和京州」类）；
+    # 「董事会战略委员会」键的片段「董事会」把「董事会秘书」换成
+    # 「华川绿秘书」。治理词/联系方式/品类词均无字号语义，全键命中
+    # 不受影响（只挡片段召回）。
+    "联系方式", "董事会", "监事会", "股东会", "股东大会",
+    "药品", "苗木", "交易",
+    # r965 审计 P1（物流判决书实证）：键「龙口市恒通汽车贸易有限公司」
+    # 的 chunk 片段「汽车」经 2-gram 召回把无关公司「北奔重型汽车集团」
+    # 的「汽车」换成假名切片（产物「北奔重型某某集团」），整名 ORG 漏召
+    # 叠加碎片误换。汽车为高频品类词、无字号语义。
+    "汽车",
 ))
 # 区划名（2 字简称形态；全称由 chunk 提取时的区划前缀剥离处理）：
 # 正文独立出现的行政区划属公开信息，不随字号传播（与产品「裸区划不脱」口径一致）。
@@ -266,9 +279,11 @@ _EN_TITLE_NAME_BLOCK = frozenset({
 _EN_TITLE_NAME_RE_RAW = re.compile(
     r"(?<![A-Za-z.])"
     r"(?:MRS|MISS|MS|DR|COLONEL|MAJOR|CAPTAIN|SIR|LORD|LADY"
-    r"|PROFESSOR|MADAM|SERGEANT|LIEUTENANT|BISHOP|REVEREND|MR"
+    r"|PROFESSOR|MADAM|SERGEANT|LIEUTENANT|BISHOP|REVEREND|MR|SR"
     r"|Mrs|Miss|Dr|Colonel|Major|Captain|Sir|Lord|Lady|Professor"
-    r"|Madam|Sergeant|Lieutenant|Bishop|Reverend|Mr"
+    # r953：Ms 缺失——原表只有全大写 MS 与 Mrs/Miss，Ms. Du/Qiu/Gao
+    # 类「Ms+短姓」全漏（blind3 实测零检出根因）。
+    r"|Madam|Sergeant|Lieutenant|Bishop|Reverend|Mr|Ms|Sr"
     # r945（J-0332 借鉴项 3，源：Veil _EN_NAME_CUE）：角色/关系 cue——
     # 金融（Borrower/Applicant/Account holder/Cardholder）、医疗
     # （Patient/Pt/Guardian/Physician/Nurse）、法律（Plaintiff/
@@ -279,12 +294,20 @@ _EN_TITLE_NAME_RE_RAW = re.compile(
     r"|Counsel|Attorney|Employee|Candidate|Manager|Contact|Author"
     r"|Reviewer|Owner|Plaintiff|Defendant|Petitioner|Respondent"
     r"|Claimant|Nurse|Physician)"
-    r"[:.．]?\s+"
-    r"(?P<name>[A-Z][a-z]{2,20}|[A-Z]{3,20})(?![A-Za-z])"
+    r"[:.．]?\s*"
+    # r953：name 组 {2,20}→{1,20}——Ms. Du/Ms. Gao 类短姓（2 字符）被
+    # {2,20}（小写计数）拒之门外，blind3 泄漏实证。
+    r"(?P<name>[A-Z][a-z]{1,20}|[A-Z]{3,20})(?![A-Za-z])"
     # r733：bare 二人名（r786 折叠通道漏「saidKevin」类无称谓真名）——raw 空格
     # 切词可靠；守卫：不跟第三个大写词（New York City/Harvard University
-    # 类多词专名防误召）、两词均 Title 大小写。
-    r"|(?<![A-Za-z.])(?P<bname>[A-Z][a-z]{3,20}\s+[A-Z][a-z]{3,20})"
+    # 类多词专名防误召）、两词均 Title 大小写。r953：{2,20}→{1,20}——
+    # Wu Hao/Li Na 类拼音短姓（W/L+1 小写）同形态。首词称谓/高频动词
+    # 负断言——「Ask Ms. Gu」类 bname 消费位置后 cue 路无法接管（finditer
+    # 不重叠），正则层排除让引擎前进到称谓处由 name 分支命中。
+    r"|(?<![A-Za-z.])(?!(?:Mr|Mrs|Ms|Miss|Dr|Sr|Prof|Professor|"
+    r"Ask|Call|Send|Sent|See|Tell|Meet|Give|Take|Get|Put|Let|Made|Make|"
+    r"Find|Want|Need|Know|Think|Say|Said|Confirm|Forward|Ping|Email)\b)"
+    r"(?P<bname>[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20})"
     r"(?![A-Za-z])(?!\s+[A-Z][a-z])"
 )
 
@@ -309,6 +332,27 @@ _EN_FIRST = (
     # r945：Veil 200 名表未收录、blind3 泄漏样例实证的高频名（Vivian/Lily/
     # Tony）——名表须按泄漏样例持续补名（Veil 表同样不完整）。
     " Tony Vivian Lily"
+    # r953（J953 大功能轮，blind3 泄漏 216 条 PERSON 形态统计驱动）：
+    # ①高频英文短名（Leo/Jess/Kev/Rui/Hana/Weiming/Sam/Cathy/Lucy/Tina/
+    #   Fang/Mike——blind3 finance 域裸单名主泄漏形态）；
+    # ②拼音音节名（Xiao/Lin/Na/Tao/Haitao/Zhao/Lei/Yu/Jie/Mei——Wu Tao/
+    #   Li Na/Liu Haitao/Zhao Lei/Fang Lin 类拼音双词的 first 侧；r945 曾
+    #   剔除 Wei/Ming 类拼音歧义名，但 blind3 实证大写拼音音节在英文语境
+    #   首现即人名，误伤面由 stop 表+尾断言兜底）。
+    " Leo Jess Kev Rui Hana Weiming Sam Cathy Lucy Tina Fang Mike"
+    " Xiao Lin Na Tao Haitao Zhao Lei Yu Jie Mei"
+    # r953 第 2 批（hr/legal/software 域泄漏实证）：Rita/Eva/Echo/Wendy/
+    # Lucas/Dalton/Sunny/Jay/Kelvin/Yuki/Lina/Fiona/Jo/Ada/Ben/Vivi/Dave/
+    # Amy/Dana/Isabel/Ravi/Tom + 拼音名 Ming/Yan/Ping/Bin/Wei/Yuting/
+    # Tianyi/Wenbo/Jiaqi/Jiaming/Jiawei/Dawei/Xiaoming/Xiaoling/
+    # Xiaochen/Qiaoyu/Mingzhe（拼音音节在英文语境首现即人名，同上口径）。
+    " Rita Eva Echo Wendy Lucas Dalton Sunny Jay Kelvin Yuki Lina Fiona"
+    " Jo Ada Ben Vivi Dave Amy Dana Isabel Ravi Tom"
+    " Ming Yan Ping Bin Wei Yuting Tianyi Wenbo Jiaqi Jiaming Jiawei"
+    " Dawei Xiaoming Xiaoling Xiaochen Qiaoyu Mingzhe"
+    # r953 第 3 批：拼音姓作名（Sun/Lao/Luo——Sun laoshi/Lao Liu/Luo ayi
+    # 类；大写 Sun 与 Sunday 缩写歧义由 stop 表 Sunday 不在场+尾断言兜底）
+    " Sun Lao Luo"
 )
 # 长名优先：防短名前缀截断（Christine vs Chris 类；本表无此歧义名，
 # 排序防御与 POSITION_WORDS r943 同口径）。
@@ -393,6 +437,37 @@ def _drop_contained_fragments(cands: Sequence[Candidate]) -> List[Candidate]:
                 if end > max_end:
                     max_end = end
                     max_start = start
+    return [c for i, c in enumerate(cands) if i not in drop]
+
+
+def _drop_contained_cross_type(cands: Sequence[Candidate]) -> List[Candidate]:
+    """丢弃被**任意类型**更长候选严格包含的候选（J950 审计）。
+
+    背景：折叠胶连「sheettoic-secretariat@…」使 EMAIL 候选超长（吞并前后
+    词），其区间包含 IP_ADDR 命中——按分数仲裁 IP(0.9) 胜出、EMAIL(0.85)
+    整条丢弃 → GT 邮箱「ic-」前缀泄漏（blind3 EMAIL 1 条实测）。包含关系
+    下包含者覆盖面大，保它不会漏（under-mask 原则）；被包含者只是长候选
+    的子段，无独立信息量。等跨（同 span 跨类型竞争）不删——「不同分高分
+    优先」的既有仲裁语义由测试守卫，保持不变。与同类型版
+    _drop_contained_fragments（r412）同思路、跨类型推广。
+    """
+    if len(cands) < 2:
+        return list(cands)
+    items = sorted(((c.start, c.end, i) for i, c in enumerate(cands)),
+                   key=lambda x: (x[0], -x[1]))
+    drop: set = set()
+    max_end = -1
+    max_start = -1
+    for start, end, idx in items:
+        if start == max_start:
+            continue  # 同起点（等跨/头部对齐）：交回原分数仲裁
+        if end < max_end:
+            # 严格内含（起点在长者之内、终点在长者终点之前）——r488 实测
+            # 尾部对齐（end 相等，如 LICENSE_NO 与 CASE_NO 同实体类型竞争）
+            # 不算包含，须交回分数仲裁（0.9 胜 0.8），否则证号类型判错
+            drop.add(idx)
+            continue
+        max_end, max_start = end, start
     return [c for i, c in enumerate(cands) if i not in drop]
 
 
@@ -511,6 +586,10 @@ def _reclassify_structured(text: str) -> Optional[str]:
 # （「Kevin Pead」标题残留）。FoldedText 折叠时剥离空格（「Kevin Pead」→
 # 「KevinPead」），故正则按无空格连续 Title Case 词序列匹配（2-3 段），
 # 停用词表排除常见普通词，与 NER 候选同口径过滤。
+# r977：法律文书结构词——「第X条/款/项/章」（数字/中文数字全形态）。
+# NER tagger 偶发把条文引用标 PERSON（0.60 低置信），正则守卫整词拒。
+_RE_LAW_ARTICLE = re.compile(
+    r"第[一二三四五六七八九十百千零0-9]+[条款项章]")
 _RE_EN_PERSON = re.compile(r"(?<![a-zA-Z])[A-Z][a-z]+(?:[A-Z][a-z]+){1,2}(?![a-zA-Z])")
 _EN_PERSON_STOP = frozenset({
     "The", "A", "An", "And", "Of", "For", "In", "On", "At", "To", "With",
@@ -536,11 +615,23 @@ _EN_PERSON_STOP = frozenset({
     "Add", "Added", "Turn", "Turned", "Start", "Started", "Stop",
     "Stopped", "Work", "Worked", "Play", "Played", "Live", "Lived",
     "Believe", "Believed", "Happen", "Happened", "Bring", "Brought",
+    # r957 审计 P1：疑问词/关系词——「When→Bsyj」「Who Pays→Rww Puih」
+    # 类新闻标题疑问句被当英文人名
+    "When", "Who", "What", "Where", "Why", "How", "Which", "Whose",
+    "Pays", "Pay", "Paid", "There", "Here", "Then", "Than", "Also",
+    "More", "Most", "Much", "Many", "Some", "Any", "All", "Both",
+    "Each", "Every", "No", "Nor", "Only", "Own", "Same", "So", "Too",
+    "Very", "Just", "Now", "One", "Two", "Three",
     "Hold", "Held", "Catch", "Caught", "Carry", "Carried", "Meet",
     "Met", "Pay", "Paid", "Send", "Sent", "Sit", "Sat", "Speak",
     "Spoken", "Stand", "Stood", "Understand", "Understood", "Watch",
     "Watched", "Follow", "Followed", "Save", "Saved", "Remember",
     "Remembered", "Change", "Changed",
+    # r953：bare 双词放宽到 2 字符词后的新增守卫——St Louis 类地名缩写
+    # 与 2 字符虚词对（He Is/My Way 类）。
+    "St", "He", "We", "Me", "Us", "So", "No", "My", "Up", "Out", "Off",
+    "All", "Any", "Own", "Far", "Way", "Now", "Two", "One", "Six", "Ten",
+    "Id", "Ok", "Ah", "Oh", "Hi", "Yo", "Ha", "Aw", "Eh", "Hm",
     # r733：报刊/机构尾词——Wall Street Journal 类多词专名第二词误召
     "Street", "Journal", "Wall", "Square", "Avenue", "Road", "Park",
     "Center", "Centre", "Plaza", "Market", "Plaza", "Garden", "Tower",
@@ -552,6 +643,27 @@ _EN_PERSON_STOP = frozenset({
 # 不匹配（条目 Title 大小写、查询小写）致停用表整体失效（New York/It is
 # 类从未被挡）。查询统一走本镜像。
 _EN_PERSON_STOP_LOWER = frozenset(w.lower() for w in _EN_PERSON_STOP)
+
+# r953：bare 双词前导词豁免——称谓/角色词后跟双词人名（Agent Lily Chen）
+# 时，前导 Title 守卫（防 Greater London Authority 类链尾）会误杀真名。
+# 仅收称谓/角色词（大小写不敏感），普通词不豁免。
+_EN_ROLE_PRECEDERS_LOWER = frozenset(w.lower() for w in (
+    "Mr Mrs Ms Miss Dr Prof Sir Lady Lord Madam Agent Manager Supervisor "
+    "Director Officer Consultant Attorney Counsel Solicitor Barrister "
+    "Partner Principal Associate Intern Trainee Client Customer Patient "
+    "Employee Candidate Contact Author Reviewer Owner Witness Plaintiff "
+    "Defendant Petitioner Respondent Claimant Nurse Physician Surgeon "
+    "Attending Registrar UBO RM MD CEO CTO CFO COO VP Chairman President "
+    "Secretary Treasurer Auditor Examiner Assessor Adjudicator Mediator "
+    "Arbitrator Investigator Examiner Clerk Cashier Teller Underwriter "
+    "Broker Dealer Trader Analyst Economist Actuary Adjuster Appraiser "
+    "Notary Commissioner Inspector Marshal Sheriff Deputy Sergeant "
+    "Lieutenant Captain Colonel Major General Admiral Commander Pilot "
+    "Conductor Chef Barista Waiter receptionist Host Attendant Guide "
+    "Coach Instructor Professor Lecturer Tutor Teacher Principal "
+    "Counselor Therapist Pharmacist Dentist Veterinarian Therapist "
+    "Assistant Deputy Chief Head Lead Senior Junior Executive"
+).split())
 
 # r947：英文地名小写镜像（源 dictionary.FOREIGN_PLACE_NAMES_EN）——
 # Title 序列含地名即非人名（r786 守卫）。
@@ -565,6 +677,14 @@ _EN_PLACE_NAMES_LOWER = frozenset(
 _STRONG_STRUCTURED_TYPES = frozenset({
     "ID_CARD", "USCC", "PHONE", "EMAIL", "BANK_CARD", "ACCOUNT",
     "PLATE", "CASE_NO", "PASSPORT", "OFFICER_ID", "URL", "IP_ADDR", "DOC_NO",
+    # r965 审计 P1（农资案卷映射表实证）：登记/备案/许可/营业执照/驾驶证
+    # 族不入强结构表时，「农药登记证号：PD20110820」的值被 NER 打成
+    # passport/driver_license 标签（含 '20'/'SW'/'40' 碎片 span），与
+    # REG_NO/RECORD_NO 规则同文不同型——映射表同文三策略（REG_NO 假名/
+    # PASSPORT 全＊/碎片 '20'→＊＊）输出不一致，且部分遮罩泄漏真实前缀
+    # （PD201108＊＊）。证件号族值内不可能藏其他实体，规则命中区间对
+    # NER 整体排除。
+    "REG_NO", "RECORD_NO", "LICENSE_NO", "BUSINESS_REG", "DRIVER_LICENSE",
 })
 
 # r113：数字类实体——命中串可能用中文数字（一三八〇〇…）书写，
@@ -787,6 +907,38 @@ class RedactionEngine:
                 if _short and any(c in "省市区县镇乡村" for c in _short):
                     hit = rules.RuleHit("ADDRESS", hit.start,
                                         hit.end - 2, _short, hit.score)
+            # r963 审计 P2：地址候选头部时间词/职务介词裁剪——RE_ADDRESS
+            # 分支A 的前缀滑行字符类含数字与职务词，把「下午17点半左右
+            # 蓬莱区…」「工作人员到烟台市…」吞进地址（映射表实证「下午
+            # 17」独立成 ADDRESS、「点半左右」「工作人员到」入 ORG/ADDRESS
+            # 键），替换后时间信息与语句结构损坏。判据：第一个区划字
+            # （自治区整词优先）回退 2 字作专名起点，此前的前缀段含时段
+            # 词、「数字+点」形态或以介词「到/向/在/从」结尾 → 裁掉前缀
+            # 从专名起算（裁后不足 4 字放弃）；无区划字且整串 ≤6 字含
+            # 时段词的候选是时间碎片，整条拒掉。
+            if hit.type == "ADDRESS":
+                _txt = hit.text
+                _m_adm = re.search(
+                    r"自治区|省|市|区|县|旗|镇|乡|街道|村|社区|屯|寨", _txt)
+                if _m_adm:
+                    _back = 3 if _m_adm.group() == "自治区" else 2
+                    _adm_start = max(0, _m_adm.start() - _back)
+                    _head = _txt[:_adm_start]
+                else:
+                    _adm_start = -1
+                    _head = _txt
+                _trim_head = bool(re.search(
+                    r"(?:下午|上午|中午|傍晚|凌晨|半夜|\d{1,2}[点时])",
+                    _head)) or _head.endswith(("到", "向", "在", "从"))
+                if _trim_head:
+                    if _adm_start > 0:
+                        _cut = _txt[_adm_start:]
+                        if len(_cut) >= 4:
+                            hit = rules.RuleHit(
+                                "ADDRESS", hit.start + _adm_start,
+                                hit.end, _cut, hit.score)
+                    elif _adm_start < 0 and len(_txt) <= 6:
+                        continue
             if hit.type == "ID_CARD_SUSPECT":
                 # 疑似候选（校验位不过的身份证号）：留在候选集里以便随
                 # LRU 缓存一起复用，但**不进排除区**（它没被替换，不该让
@@ -800,6 +952,13 @@ class RedactionEngine:
             if not self._allowed(hit.type, hit.text):
                 continue
             rule_hits.append(hit)
+            # r955 审计：公开人物过滤补到规则路——此前只在 NER 分支生效，
+            # 规则路「马云」类候选（右跨界守卫修复后 2 字真身露出）绕过
+            # 白名单被误脱（Engine-马云不脱敏 测试原靠「马云创」吞字
+            # 串字面绕过，修复吞字后暴露）。
+            if hit.type in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                    and is_public_figure(hit.text):
+                continue
             out.append(Candidate(hit.type, hit.start, hit.end, hit.score,
                                  "rule", getattr(hit, "category", "")))
         # r732（大功能·网络资料2 英文小说人名）：raw 文本英文称谓+人名通道。
@@ -820,14 +979,24 @@ class RedactionEngine:
                     # r733：bare 二人名两词均须非停用词（New York 类）且非称谓链；
                     # 前导词守卫——pair 前一个词若为 Title 大小写（Greater London
                     # Authority 类多词专名续接），说明是机构/地名链尾而非人名。
+                    # r953：称谓词守卫——「Ask Ms. Gu」类 bname 把称谓当人名头
+                    # 吃掉后抢走 cue 路（finditer 不重叠，Ms. Gu 永不再匹配）。
                     _bw = _bname.split()
                     if any(w in _EN_TITLE_NAME_BLOCK or
-                           w.lower() in _EN_PERSON_STOP_LOWER
+                           w.lower() in _EN_PERSON_STOP_LOWER or
+                           w.lower() in _EN_ROLE_PRECEDERS_LOWER or
+                           w.lower() in ("mr", "mrs", "ms", "miss", "dr",
+                                         "sr", "prof", "professor")
                            for w in _bw):
                         continue
                     _prev = folded.raw[:_m.start()].rsplit(None, 1)
                     if _prev and re.fullmatch(r"[A-Z][a-z]+", _prev[-1]):
-                        continue
+                        # r953：前导词豁免——「Agent Lily Chen」中 Agent 是
+                        # 称谓/角色词而非人名链头，前导 Title 守卫误杀真名
+                        # （blind3 实测 Lily 泄漏根因）。称谓词与角色 cue 表
+                        # 内的前导词不触发链尾守卫。
+                        if _prev[-1].lower() not in _EN_ROLE_PRECEDERS_LOWER:
+                            continue
                 _fs, _fe = folded.from_raw_span(_m.start(), _m.end())
                 if _fe <= _fs:
                     continue
@@ -866,6 +1035,32 @@ class RedactionEngine:
                 rule_hits.append(rules.RuleHit("PERSON", _fs, _fe, _txt, 0.62))
                 out.append(Candidate("PERSON", _fs, _fe, 0.62, "rule"))
 
+        # J955：英文机构名（raw 通道）——RE_ORG 后缀锚只有中文表，英文尾缀
+        # （Inc/Ltd/GmbH/Co.）与描述词（Bank/Hospital/Group）全漏（blind3
+        # ORG 泄漏 55 条中英文类 33 条实证）。fold_text 删拉丁空格破坏词界
+        # （r732 同款结论），须在 raw 上匹配、from_raw_span 换算。首词 stop
+        # 守卫（The Group 类虚词头）；与既有 ORG/ADDRESS 命中重叠跳过。
+        if "ORG" in (cfg.enabled or []):
+            for _m in rules.RE_ORG_EN.finditer(folded.raw):
+                _first = _m.group("name").split()[0]
+                if _first in rules._ORG_EN_STOP:
+                    continue
+                # r955：首词地名守卫——Shanghai Bank/Peking 类城市+尾缀
+                # 组合（r947 地名镜像表复用，PERSON bare 守卫同源）。
+                if _first.lower() in _EN_PLACE_NAMES_LOWER:
+                    continue
+                _fs, _fe = folded.from_raw_span(_m.start(), _m.end())
+                if _fe <= _fs:
+                    continue
+                _txt = folded.folded[_fs:_fe]
+                if not _txt:
+                    continue
+                if any(h.start < _fe and h.end > _fs for h in rule_hits
+                       if h.type in ("ORG", "ADDRESS")):
+                    continue
+                rule_hits.append(rules.RuleHit("ORG", _fs, _fe, _txt, 0.70))
+                out.append(Candidate("ORG", _fs, _fe, 0.70, "rule"))
+
         # 规则已命中的区间：传给重模型(ONNX)作排除区，省掉重复算力
         exclude = [(h.start, h.end) for h in rule_hits]
 
@@ -899,6 +1094,71 @@ class RedactionEngine:
                     if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
                             and not is_plausible_person_name(strip_separators(text)):
                         continue
+                    # r955 审计 P2：tagger 人名切片跨界守卫——「授权书或者」
+                    # 的「权书」（授权|书，0.8）：候选左/右跨界二元组命中
+                    # 高频词典词或常用词即拒。真人名左右邻接不成词
+                    # （「王建国到」国到∅、「被告李建军提」军建∅）。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and 2 <= len(text) <= 3:
+                        _lb = (folded.folded[s - 1:s] + text[0]) if s > 0 else ""
+                        _rb = (text[-1] + folded.folded[e:e + 1]) \
+                            if e < len(folded.folded) else ""
+                        if (_lb and (_lb in rules._HF_DICT_WORDS
+                                     or _lb in rules._common_words_active())) \
+                                or (_rb and (_rb in rules._HF_DICT_WORDS
+                                             or _rb in rules._common_words_active())):
+                            continue
+                        # R970 审计：3 字候选去姓后是高频词即拒——「章股东」
+                        # (姓「章」+名「股东」) 类把高频词当人名建键（「第四章
+                        # 股东和股东会」→「第四陈 梅强和卫国华」）。只查静态
+                        # 纯叙述词表——并集含「建国/卫生」类可作名部的 HF 词，
+                        # r955 注释警示过误杀 tagger 召回（王建国/李卫生实测）。
+                        if len(text) == 3 and text[1:] in rules._ORG_COMMON_WORD_BLOCK:
+                            continue
+                    # r957 审计 P1：国家/地区英文专名——「HttpClient When
+                    # China Pays」的 China 单独成 ORG（tagger 标 ORG 过
+                    # hygiene）；国家名非机构，与 _ORG_EN_STOP 同口径。
+                    if etype == "ORG" and text in rules._ORG_EN_STOP:
+                        continue
+                    # r966 审计 P0×2：max_recall NER 把高频双字常用词/
+                    # 财经词/公文词（资产/负债/余额/公司/金额/机关…）误判
+                    # 为 ORG/ADDRESS，建键后 known 召回（2 字键放行）把误报
+                    # 放大到全文（「资产」x413→＊＊，产物不可用）。整词命中
+                    # 停用表即拒；合法长名（XX公司）整词不在表内不受影响。
+                    _plain = strip_separators(text)
+                    # r977（R977 噪声轮审计 P2）：法律文书结构词永不建人名键
+                    # ——「第五条」被 tagger 0.60 置信度标 PERSON（条文引用
+                    # 形态「第X条/款/项/章」与人名 2-3 字形态碰撞），假名
+                    # 替换后法条引用全毁（审计实证：金融监管案卷 4 处）。
+                    # 正则守卫（数字/中文数字全形态），零误杀面（人名不含
+                    # 「第…条」形态）。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and _RE_LAW_ARTICLE.fullmatch(_plain):
+                        continue
+                    if etype in ("ORG", "ADDRESS") and (
+                            # R968：≥3 字用三表并集；2 字只查静态表——
+                            # HF 词典含「深圳/烟台」类高频地名，2 字键
+                            # 误杀面大（r505/r506 的 2 字放行初衷是
+                            # 地址/机构简称召回，J761c 跨行键依赖它）。
+                            (_plain in rules._org_guard_words() if len(_plain) >= 3
+                             else _plain in rules._ORG_COMMON_WORD_BLOCK)):
+                        continue
+                    # R968：NER 长 ORG 片段（≥4 字）无机构后缀即拒——
+                    # 动词短语整段误标 ORG 的碎片化根源（详见
+                    # rules_patterns._ORG_LONG_TAIL_RE 注释）。
+                    if etype == "ORG" and len(text) >= 4 \
+                            and not rules._ORG_LONG_TAIL_RE.search(strip_separators(text)):
+                        continue
+                    # R968：NER ORG 候选含 PROSE 叙述动词（拟提请/充分/
+                    # 办理/尚需…）即拒——与规则层键卫生同规。原只查静态
+                    # 并集表，长片段「责任人员充分行」不在表内放行建键，
+                    # fragment LCS 切片把假名碎片贴到正文（「高级管理
+                    # 人员」→「高级管理京州湾分」）。
+                    if etype == "ORG" and rules._ORG_PROSE_MARK_RE.search(text) \
+                            and not text.endswith(
+                                ("监事会", "董事会", "股东会", "股东大会",
+                                 "委员会", "人大", "政府")):
+                        continue
                     # r782：公开人物白名单——seatbelt 标注共识排除公众人物，
                     # 防过度脱敏（名人/机构名被误脱）。
                     if etype == "PERSON" and is_public_figure(strip_separators(text)):
@@ -926,6 +1186,17 @@ class RedactionEngine:
                     # 整段拒绝，规则层 lazy 匹配另行 salvage 干净实体。
                     if etype in ("ORG", "ADDRESS") \
                             and _ENTITY_PREFIX_NOISE_RE.search(text):
+                        continue
+                    # r954 审计 P1（能源行业审计报告实测）：tagger 后缀锚
+                    # 无左界——「负债由本公司」「固定资产仅在与其有关的
+                    # 经济利益很可能流入本公司」整句成 ORG（0.82），入映
+                    # 射表后 r015 子串召回把「负债→京州」切片扩散全文，
+                    # 「资产负债表→资产京州表」「金融负债→金融京州」类
+                    # 全文错乱。规则层 _emit_org 有 hygiene 复核，NER 路
+                    # 原本没有——同口径补上：脏键整段拒绝（真机构由规则
+                    # 层 lazy 匹配独立产出，不漏）。
+                    if etype in ("ORG", "ADDRESS") \
+                            and rules._org_key_hygiene_bad(text):
                         continue
                     if not self._allowed(etype, text):
                         continue
@@ -990,6 +1261,24 @@ class RedactionEngine:
             from .address_postprocess import postprocess_address
             out = arbitrate_score(folded.folded, out)
             out = postprocess_address(folded.folded, out)
+        # r956 审计 P1：ORG/ADDRESS 键卫生统一复核——规则路 ORG emit
+        # （RE_ORG lazy 左滑「符合法律规定和公司」类）此前部分不过
+        # hygiene，tagger 长串虽在 NER 分支过闸但规则路可绕过。ADDRESS
+        # 只用叙述词判据（「人员核查烟台市」类），不用 hf 判据——地址含
+        # 「阳光/花园/幸福」类高频词是正常成分（r452 地址系列回归实测）。
+        if out:
+            from .rules_postprocess import (_org_key_hygiene_bad,
+                                            _ORG_PROSE_MARK_RE)
+            kept = []
+            for c in out:
+                if c.type == "ORG" and _org_key_hygiene_bad(
+                        folded.folded[c.start:c.end]):
+                    continue
+                if c.type == "ADDRESS" and _ORG_PROSE_MARK_RE.search(
+                        folded.folded[c.start:c.end]):
+                    continue
+                kept.append(c)
+            out = kept
         return out
 
     def _suppress_judicial_names(self, folded: "FoldedText",
@@ -1150,6 +1439,11 @@ class RedactionEngine:
         # 关系下长者胜出，与分数无关。
         if len(cands) > 1:
             cands = _drop_contained_fragments(cands)
+        # J950 审计：跨类型包含收敛——EMAIL 超掩命中包含 IP 时按分数仲裁
+        # 会丢掉 EMAIL 致 GT 泄漏（ic-secretariat 实测）。包含关系下长者
+        # 胜出与分数无关（under-mask 原则），等跨竞争不在此列。
+        if len(cands) > 1:
+            cands = _drop_contained_cross_type(cands)
         # r435（r009 审计 P2）：ORG 区间内的 PERSON/OFFICER_NAME 碎片让位
         # （「车行」在「大屯海聪车行」内被 NER 当人名、0.80 胜出致机构名
         # 特征段泄漏）。
@@ -1364,6 +1658,31 @@ class RedactionEngine:
                         continue
                 kept.append(c)
             cands = kept
+        # Z-0232：低置信灰区待确认流（默认 off 零行为变化）。灰区候选按
+        # 配置 hold（不替换，登记映射表待确认组）或 flag（照常替换+登记）；
+        # 低于丢弃线的直接跳过。标定口径见 redact/confidence.py。分诊在
+        # 仲裁之后：只对将参与替换的胜者候选分类，败者本就不替换。
+        if getattr(_cfg, "pending_triage", "off") != "off":
+            from .confidence import calibrated_conf, triage_class
+            _lo = float(getattr(_cfg, "pending_low", 0.60))
+            _hi = float(getattr(_cfg, "pending_high", 0.75))
+            _kept = []
+            for c in cands:
+                _conf = calibrated_conf(c)
+                _cls = triage_class(_conf, _lo, _hi)
+                if _cls == "drop":
+                    self.stats["PENDING_DROP"] = self.stats.get("PENDING_DROP", 0) + 1
+                    continue
+                if _cls == "pending":
+                    _text_p = folded.folded[c.start: c.end]
+                    _plain_p = (strip_blanks(_text_p) if c.type == "DATE"
+                                else strip_separators(_text_p))
+                    mapping.record_pending(c.type, _plain_p, _conf, c.source)
+                    if _cfg.pending_triage == "hold":
+                        self.stats["PENDING_HELD"] = self.stats.get("PENDING_HELD", 0) + 1
+                        continue
+                _kept.append(c)
+            cands = _kept
         spans: List[Span] = []
         for c in cands:
             text = folded.folded[c.start: c.end]
@@ -1437,6 +1756,16 @@ class RedactionEngine:
         # （超长机构名被 ADDRESS 认走中段、首尾源明文残留），按映射表
         # 已有键补召并让长键覆盖局部误切（详见 _add_known_org_spans）。
         self._add_known_org_spans(folded, mapping, spans)
+        # J1129（J-0398）：同文全称前缀补召——全称已建键、纯字号简称
+        # 裸奔（星河物流股份有限公司 vs 给星河那边发说明）。须在 known
+        # 召回之后：别名值取自本批已注册的全称假名切片。
+        self._add_org_prefix_spans(folded, mapping, spans)
+        # J1129（J-0398）：拉丁 ORG 键 raw 词界召回——fold_text 删拉丁
+        # 空格（r731）把「Shanghai Yuanhe」并成连续 token，known 召回的
+        # 折叠边界守卫（ascii alnum 邻接即拒）在并串上永远拒绝，全称
+        # 内部同串无法捕获（blind3 GT 实证）。raw 上词界可靠（r732 同款
+        # 结论）：\b + 邻接标点守卫（拒 URL/邮箱/路径片段）。
+        self._add_latin_org_raw_spans(folded, mapping, spans)
         # r015：裸字号召回——ORG 键字号 chunk 的 LCS 子串补召（全称
         # 已脱而对话/截断形态里的裸字号残留，r012 P1）。
         self._add_org_fragment_spans(folded, mapping, spans)
@@ -1900,6 +2229,140 @@ class RedactionEngine:
                 if len(bucket) < 200:
                     bucket.append((plain, value, "known", 1.0))
 
+    def _add_latin_org_raw_spans(self, folded: "FoldedText", mapping,
+                                 spans: List[Span]) -> None:
+        """J1129（J-0398）：拉丁 ORG 键 raw 词界召回。
+
+        fold_text 删拉丁空格（r731）把「Shanghai Yuanhe」并成连续
+        token，known 召回的折叠边界守卫（ascii alnum 邻接即拒）在并串
+        上永远拒绝——全称内部同串无法捕获（blind3 GT 实证：Shanghai
+        Yuanhe Logistics Co., Ltd. (Yuanhe) 的 Yuanhe 泄漏）。raw 上词界
+        可靠（r732 同款结论）：正则 \b + 邻接标点守卫（拒 URL/邮箱/
+        路径片段），坐标 from_raw_span 换算，与既有 span 重叠跳过。
+        """
+        import re as _re
+        ff = folded.folded
+        covered = [(s.f_start, s.f_end) for s in spans]
+        raw = folded.raw
+        for (etype, key), value in list(mapping.entries.items()):
+            if etype != "ORG" or not key or len(key) < 2:
+                continue
+            if not key.isascii() or not value:
+                continue
+            # 映射键经 normalize_for_key 大写化（'YUANHE'），raw 保留
+            # 原大小写（'Yuanhe'）——检索须忽略大小写才可命中。
+            pat = _re.compile(
+                r"(?<![A-Za-z0-9])" + _re.escape(key) + r"(?![A-Za-z0-9])",
+                _re.IGNORECASE)
+            for m in pat.finditer(raw):
+                ms, me = m.span()
+                if ms > 0 and raw[ms - 1] in ".@:/+-":
+                    continue
+                if me < len(raw) and raw[me] in ".@:/+-":
+                    continue
+                fs, fe = folded.from_raw_span(ms, me)
+                if fe <= fs:
+                    continue
+                if any(fs < ce and fe > cs for cs, ce in covered):
+                    continue
+                raw_text = raw[ms:me]
+                replacement = self._rebuild(raw_text, value, "ORG")
+                spans.append(
+                    Span(fs, fe, "ORG", ff[fs:fe], replacement, "known", 1.0))
+                covered.append((fs, fe))
+                self.stats["ORG"] = self.stats.get("ORG", 0) + 1
+                bucket = self.detected.setdefault("ORG", [])
+                if len(bucket) < 200:
+                    bucket.append((key, value, "known", 1.0))
+
+    def _add_org_prefix_spans(self, folded: "FoldedText", mapping,
+                              spans: List[Span]) -> None:
+        """J1129（J-0398）：同文全称前缀补召——全称已建键、纯字号简称裸奔。
+
+        星河物流股份有限公司（主规则已检出）与「给星河那边发说明」的
+        裸字号同文并存：主规则只认后缀/行业词锚，2 字纯字号无锚不命中
+        （blind3 GT ORG 泄漏实证，J-0394 证伪后的规则化替代路径）。
+        对每个 ORG span 的 plain P（须有企业后缀可剥，与 J-0390 口径
+        一致），枚举前缀 P[:L]（2≤L≤min(8, len(P)-2)）：前缀在 folded
+        中未被覆盖的出现、过守卫（机构守卫词表/常用词表+r955 边界词
+        守卫）→ 登记别名（值=全称假名同位切片，J-0390 core 归一的对偶：
+        同源同假值）并补 span。同位置多前缀取最长；与既有 span 重叠
+        跳过（覆盖检查随追加动态更新）。
+        """
+        from .rules_patterns import _org_guard_words, _ORG_COMMON_WORD_BLOCK
+        from .rules import _HF_DICT_WORDS, _common_words_active
+        from .rules_role import _CITY_NAME_PREFIXES
+        from .pseudonym import _org_core
+        from .textnorm import normalize_for_key
+
+        ff = folded.folded
+        covered = [(s.f_start, s.f_end) for s in spans]
+        _guard = _org_guard_words()
+        _cw = _common_words_active()
+        cands = {}
+        for sp in spans:
+            if sp.type != "ORG":
+                continue
+            P = strip_separators(sp.text)
+            if len(P) < 5:
+                continue
+            full_fake = mapping.entries.get(("ORG", normalize_for_key(P)))
+            if not full_fake or len(full_fake) != len(P):
+                continue
+            if _org_core(P) == P:  # 无企业后缀可剥 → 非本规则目标
+                continue
+            max_l = min(8, len(P) - 2)
+            for L in range(2, max_l + 1):
+                S = P[:L]
+                if (S in _ORG_COMMON_WORD_BLOCK or S in _guard
+                        or S in _CITY_NAME_PREFIXES):
+                    continue
+                start = 0
+                while True:
+                    pos = ff.find(S, start)
+                    if pos < 0:
+                        break
+                    start = pos + 1
+                    if any(pos < ce and pos + L > cs
+                           for cs, ce in covered):
+                        continue
+                    # r955 边界词守卫：CJK 邻接字与端字成词即拒
+                    if pos > 0 and ff[pos - 1] != "\x00" \
+                            and not ff[pos - 1].isascii():
+                        _lb = ff[pos - 1] + S[0]
+                        if _lb in _HF_DICT_WORDS or _lb in _cw:
+                            continue
+                    if pos + L < len(ff) and ff[pos + L] != "\x00" \
+                            and not ff[pos + L].isascii():
+                        _rb = S[-1] + ff[pos + L]
+                        if _rb in _HF_DICT_WORDS or _rb in _cw:
+                            continue
+                    prev = cands.get(pos)
+                    if prev is None or L > prev[0]:
+                        cands[pos] = (L, S, P, full_fake)
+        if not cands:
+            return
+        for pos in sorted(cands):
+            L, S, P, full_fake = cands[pos]
+            if any(pos < ce and pos + L > cs for cs, ce in covered):
+                continue
+            pos_in_full = P.find(S)
+            slice_v = full_fake[pos_in_full: pos_in_full + L]
+            if not mapping.register_alias("ORG", S, slice_v):
+                continue
+            text = ff[pos: pos + L]
+            value = self._resolve_value("ORG", S, mapping)
+            raw_s, raw_e = folded.to_raw_span(pos, pos + L)
+            raw_text = folded.raw[raw_s:raw_e]
+            replacement = self._rebuild(raw_text, value, "ORG")
+            spans.append(
+                Span(pos, pos + L, "ORG", text, replacement, "known", 1.0))
+            covered.append((pos, pos + L))
+            self.stats["ORG"] = self.stats.get("ORG", 0) + 1
+            bucket = self.detected.setdefault("ORG", [])
+            if len(bucket) < 200:
+                bucket.append((S, value, "known", 1.0))
+
     def _add_known_org_spans(self, folded: "FoldedText", mapping,
                              spans: List[Span]) -> None:
         """r013：已知 ORG/ADDRESS 键字面召回——长实体识别边界不稳定的兜底。
@@ -1925,8 +2388,26 @@ class RedactionEngine:
         强校验类型不在此传播。
         """
         from .rules import build_loose_pattern
+        from .rules_patterns import _org_guard_words, _ORG_COMMON_WORD_BLOCK
+        from .rules_postprocess import _ORG_PROSE_MARK_RE
 
         covered = [(s.f_start, s.f_end) for s in spans]
+        # r951 压测：重叠/包含查询排序加速。covered 与 spans 平行（删除
+        # 同步），另维护按起点排序的视图（_ov_starts/_ov_ends/_ov_cidx，
+        # _ov_cidx 指回 covered 下标）。covered 无重叠（仲裁后 span 本就
+        # 无重叠；追加路径先查重叠）时区间端点随起点单调，包含/重叠查询
+        # 可二分化；一旦出现重叠（包含分支补召可能部分压到别的 span）置
+        # _ov_dirty 单向退回线性扫描——语义与原线性扫描逐位一致。
+        # r534c 首 2 字快筛之后本函数仍是 dense 文档最大热点（J951 压测
+        # 实测占引擎 80%：any() 生成器 358 万次恢复 + m.start/end 1080 万
+        # 次调用，O(匹配数×covered 数) 平方复杂度）。
+        _ov_order = sorted(range(len(covered)), key=lambda _i: covered[_i])
+        _ov_starts = [covered[_i][0] for _i in _ov_order]
+        _ov_ends = [covered[_i][1] for _i in _ov_order]
+        _ov_cidx = list(_ov_order)
+        _ov_dirty = any(_ov_ends[_j] > _ov_ends[_j + 1]
+                        or _ov_starts[_j + 1] < _ov_ends[_j]
+                        for _j in range(len(_ov_starts) - 1))
         # r013：类型范围从 ORG/ADDRESS 扩展到全部长键——AMOUNT「160元」、
         # DATE「2023年8月30日」、长数字单号等识别漏网之鱼同样需要字面
         # 召回（rescan 的源值字面检索会报、替换层必须能补）。CASE_NO 走
@@ -1955,7 +2436,16 @@ class RedactionEngine:
                 # _org_fragment_chunk 同款守卫）
                 and not (k[0] == "ORG"
                          and (k[1].count("(") != k[1].count(")")
-                              or k[1].count("（") != k[1].count("）")))]
+                              or k[1].count("（") != k[1].count("）")))
+                # r966 审计 P0 防线②：常用词键不召回——即使上游误建键
+                # （「资产/公司」类），known 字面召回也不得放大到全文。
+                # 建键源头已在 NER 过滤链拦截（防线①），此处兜底。
+                and not (k[0] in ("ORG", "ADDRESS")
+                         and ((k[1] in _org_guard_words() if len(k[1]) >= 3
+                               else k[1] in _ORG_COMMON_WORD_BLOCK)
+                              # R968：PROSE 脏键不召回（「责任人员充分行」
+                              # 类——建键各路径防不住时按最终键文本收口）
+                              or _ORG_PROSE_MARK_RE.search(k[1])))]
         # 长键优先：先让超长 key 占位，短键因重叠被跳过
         keys.sort(key=lambda kv: (-len(kv[0]), kv[0]))
         # r013：pattern 缓存——find 逐 run 调用本函数，大文件数千 run ×
@@ -1980,30 +2470,58 @@ class RedactionEngine:
             # 召回是字面检索必须自带）。CJK 键无此约束（中文无词界）。
             _edge_l = _c0.isascii() and _c0.isalnum()
             _edge_r = _c1.isascii() and _c1.isalnum()
-            for m in pattern.finditer(folded.folded):
-                if _edge_l and m.start() > 0:
-                    _nb = folded.folded[m.start() - 1]
+            _ff = folded.folded
+            _ff_len = len(_ff)
+            for m in pattern.finditer(_ff):
+                ms = m.start()
+                me = m.end()
+                if _edge_l and ms > 0:
+                    _nb = _ff[ms - 1]
                     if _nb.isascii() and _nb.isalnum():
                         continue
-                if _edge_r and m.end() < len(folded.folded):
-                    _nb = folded.folded[m.end()]
+                if _edge_r and me < _ff_len:
+                    _nb = _ff[me]
                     if _nb.isascii() and _nb.isalnum():
                         continue
                 # r523：数字延续守卫（与 output_audit._boundary_hit 同款）——
                 # 键缘为数字时，外侧「.数字」/「数字.」是同一长数字串的
                 # 延续（版本号/构建号「2052-12.1.0」折叠后与金额键
                 # 「205212.1」前缀碰撞），不得召回替换（会改坏原串）。
-                if (_edge_l and _c0.isdigit() and m.start() >= 2
-                        and folded.folded[m.start() - 1] == "."
-                        and folded.folded[m.start() - 2].isdigit()):
+                if (_edge_l and _c0.isdigit() and ms >= 2
+                        and _ff[ms - 1] == "."
+                        and _ff[ms - 2].isdigit()):
                     continue
                 if (_edge_r and _c1.isdigit()
-                        and m.end() + 1 < len(folded.folded)
-                        and folded.folded[m.end()] == "."
-                        and folded.folded[m.end() + 1].isdigit()):
+                        and me + 1 < _ff_len
+                        and _ff[me] == "."
+                        and _ff[me + 1].isdigit()):
                     continue
-                contained = [i for i, (cs, ce) in enumerate(covered)
-                             if m.start() < cs and ce < m.end()]
+                # r951：包含/重叠查询——covered 排序视图二分；_ov_dirty
+                #（covered 出现重叠，无重叠不变量破坏）时退回线性扫描。
+                # 无重叠不变量下端点随起点单调：包含=起点二分∩终点二分，
+                # 重叠=前缀最大终点>ms。语义与原线性扫描逐位一致。
+                contained = None
+                _p = bisect_left(_ov_starts, me)
+                if _p == 0:
+                    pass  # 无 cs < me → 包含与重叠皆空，直接补召
+                elif not _ov_dirty:
+                    _lo = bisect_right(_ov_starts, ms)
+                    _hi = min(_p, bisect_left(_ov_ends, me))
+                    if _lo < _hi:
+                        contained = [_ov_cidx[_j] for _j in range(_lo, _hi)]
+                    elif _ov_ends[_p - 1] > ms:
+                        continue
+                else:
+                    contained = [i for i, (cs, ce) in enumerate(covered)
+                                 if ms < cs and ce < me]
+                    if not contained:
+                        _ov_hit = False
+                        for cs, ce in covered:
+                            if not (me <= cs or ms >= ce):
+                                _ov_hit = True
+                                break
+                        if _ov_hit:
+                            continue
                 if contained:
                     # 整体键覆盖局部误切：移除被严格包含的已有 span
                     # （等区间不算包含——主识别已覆盖该区间，召回重加会
@@ -2034,22 +2552,37 @@ class RedactionEngine:
                                     removed.source, removed.score))
                             except ValueError:
                                 pass
-                elif any(not (m.end() <= cs or m.start() >= ce)
-                         for cs, ce in covered):
-                    continue
-                text = folded.folded[m.start(): m.end()]
+                    # r951：删除后 covered 下标整体移位，排序视图重建
+                    _ov_order = sorted(range(len(covered)),
+                                       key=lambda _i: covered[_i])
+                    _ov_starts = [covered[_i][0] for _i in _ov_order]
+                    _ov_ends = [covered[_i][1] for _i in _ov_order]
+                    _ov_cidx = list(_ov_order)
+                    _ov_dirty = any(_ov_ends[_j] > _ov_ends[_j + 1]
+                                    or _ov_starts[_j + 1] < _ov_ends[_j]
+                                    for _j in range(len(_ov_starts) - 1))
+                text = _ff[ms: me]
                 plain = strip_separators(text)
                 if not plain:
                     continue
                 value = self._resolve_value(etype, plain, mapping)
-                raw_s, raw_e = folded.to_raw_span(m.start(), m.end())
+                raw_s, raw_e = folded.to_raw_span(ms, me)
                 raw_text = folded.raw[raw_s:raw_e]
                 replacement = self._rebuild(raw_text, value, etype)
                 spans.append(
-                    Span(m.start(), m.end(), etype, text, replacement,
+                    Span(ms, me, etype, text, replacement,
                          "known", 1.0)
                 )
-                covered.append((m.start(), m.end()))
+                covered.append((ms, me))
+                _pos = bisect_right(_ov_starts, ms)
+                _ov_starts.insert(_pos, ms)
+                _ov_ends.insert(_pos, me)
+                _ov_cidx.insert(_pos, len(covered) - 1)
+                if not _ov_dirty and (
+                        (_pos > 0 and _ov_ends[_pos - 1] > ms)
+                        or (_pos + 1 < len(_ov_starts)
+                            and _ov_starts[_pos + 1] < me)):
+                    _ov_dirty = True
                 self.stats[etype] = self.stats.get(etype, 0) + 1
                 bucket = self.detected.setdefault(etype, [])
                 if len(bucket) < 200:
@@ -2091,8 +2624,20 @@ class RedactionEngine:
                     e = _v_pos[m.end() - 1] + 1
                     if "\n" not in folded.folded[s:e]:
                         continue  # 普通形态主路径已覆盖
-                    if any(not (e <= cs or s >= ce) for cs, ce in covered):
-                        continue  # 与既有 span 重叠跳过
+                    # r951：重叠查询排序二分（同主循环口径，dirty 回退线性）
+                    _p = bisect_left(_ov_starts, e)
+                    if _p > 0:
+                        if not _ov_dirty:
+                            if _ov_ends[_p - 1] > s:
+                                continue
+                        else:
+                            _ov_hit = False
+                            for cs, ce in covered:
+                                if not (e <= cs or s >= ce):
+                                    _ov_hit = True
+                                    break
+                            if _ov_hit:
+                                continue  # 与既有 span 重叠跳过
                     text = folded.folded[s:e]
                     plain = strip_separators(text)
                     if not plain:
@@ -2104,6 +2649,15 @@ class RedactionEngine:
                     spans.append(
                         Span(s, e, etype, text, replacement, "known", 1.0))
                     covered.append((s, e))
+                    _pos = bisect_right(_ov_starts, s)
+                    _ov_starts.insert(_pos, s)
+                    _ov_ends.insert(_pos, e)
+                    _ov_cidx.insert(_pos, len(covered) - 1)
+                    if not _ov_dirty and (
+                            (_pos > 0 and _ov_ends[_pos - 1] > s)
+                            or (_pos + 1 < len(_ov_starts)
+                                and _ov_starts[_pos + 1] < e)):
+                        _ov_dirty = True
                     self.stats[etype] = self.stats.get(etype, 0) + 1
                     bucket = self.detected.setdefault(etype, [])
                     if len(bucket) < 200:
@@ -2131,6 +2685,15 @@ class RedactionEngine:
             if k[0] not in ("ORG", "ADDRESS") or k[1] in self._frag_indexed:
                 continue
             self._frag_indexed.add(k[1])
+            # R968：键含 PROSE 叙述动词（「责任人员充分行」「拟提请公司」
+            # 类 NER/规则层脏键）不索引——其 2-gram 滑窗（人员/责任/拟提
+            # 等）会把假名碎片经 LCS 补召贴到正文高频常用词上（「高级
+            # 管理人员」→「高级管理京州湾分」x1553 级扩散）。键卫生在
+            # 建键各路径逐一补防仍有漏（salvage 切点后置），此处按最终
+            # 键文本收口：脏键宁可不召回 fragment（单处残留），不可扩散。
+            from .rules_postprocess import _ORG_PROSE_MARK_RE as _prose_re
+            if _prose_re.search(k[1]):
+                continue
             if len(k[1]) < 4 or len(v) != len(k[1]):
                 continue
             ext = _org_fragment_chunk(k[1])
@@ -2171,6 +2734,7 @@ class RedactionEngine:
         跨文件同源同假值。过度方向（春意类常用词恰为字号时被一并脱敏）
         是保守方向，与 under-mask 相比可接受。
         """
+        from .rules_patterns import _org_guard_words
         self._index_org_fragments(mapping)
         if not self._frag_index:
             return
@@ -2202,7 +2766,20 @@ class RedactionEngine:
                 continue
             rep = next(iter(reps))
             frag = text[a:c]
-            if rep == frag or frag in _ORG_FRAG_BLOCK:
+            # r966 审计 P0 防线③：LCS 片段命中常用词停用表即跳过——
+            # chunk「合同资产」与正文「资产负债表」的公共子串「资产」
+            # 类误召（known 放大全文的第三条路径）。首/尾虚词剥离后
+            # 核心在停用表同样拦（「同资产」剥「同」=「资产」）；核心
+            # <2 字放行（「同爱」剥「同」=「爱」，真字号不误杀）。
+            if rep == frag or frag in _ORG_FRAG_BLOCK \
+                    or frag in _org_guard_words():
+                continue
+            _core = frag
+            if _core[0] in "同与及或和的了个为是在是":
+                _core = _core[1:]
+            if _core and _core[-1] in "同与及或和的了个为是在是":
+                _core = _core[:-1]
+            if len(_core) >= 2 and _core in _org_guard_words():
                 continue
             # ≥2 汉字：挡门牌号/型号片段（「262号」「3M」），见
             # _org_fragment_chunk 同款守卫
@@ -2427,6 +3004,22 @@ class RedactionEngine:
                     continue  # 空匹配（零宽断言）跳过
                 if any(not (e0 <= cs or s0 >= ce) for cs, ce in covered):
                     continue  # 重叠让位：主路/补召优先，自定义只补漏
+                # J1042（借鉴 Presidio PatternRecognizer.context）：可选
+                # 上下文词守卫——命中处前 window 字符内须出现 context 词
+                # 才生效（substring 口径，零依赖）。缺省空=零行为变化。
+                _ctx = item.get("context") or []
+                if _ctx:
+                    _win = item.get("context_window", 40)
+                    if not isinstance(_win, int) or isinstance(_win, bool) \
+                            or not 1 <= _win <= 512:
+                        _win = 40
+                    _prefix = folded.folded[max(0, s0 - _win):s0]
+                    # J1043：context 词按原文填写（可含空格/分隔符），
+                    # 匹配在折叠文本上——须同口径归一，否则「工单 100」
+                    # 这类带空格的词永不命中。
+                    if not any(strip_separators(w) in _prefix
+                               for w in _ctx if strip_separators(w)):
+                        continue
                 text = folded.folded[s0:e0]
                 plain = strip_separators(text)
                 if not plain:

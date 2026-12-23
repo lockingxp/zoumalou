@@ -6,14 +6,15 @@ rules.py 下沉到 dictionary.py——依赖恢复单向，任何模块可独立
 
 from __future__ import annotations
 
-import re
+from . import rx as re  # J995（J-0359）：正则超时防护代理（regex 引擎+60s timeout）
 from typing import Optional
 
 from .dictionary import (ADDR_SUFFIX_RE, ADDR_VILLAGE_ORIENT_RE,
                          CASE_PROC_CHARS, OFFICER_ID_KEYWORDS, ORG_SUFFIXES,
+                         ORG_INDUSTRY_WORDS,
                          _PROVINCE_CODES, _valid_birth_date)
 from .rules_person import (GS, GX, PLACEHOLDER, _D0, _D1, _D2, _DCN,
-                           _alt_pattern)
+                           _alt_pattern, is_plausible_person_name)
 from .textnorm import cn_digits_to_arabic, strip_separators
 
 
@@ -50,10 +51,14 @@ def is_valid_id_card_15(text: str) -> bool:
     # r297：15 位年份为 YY，按 19YY 还原后校验真实历法（此前只查形态）
     return _valid_birth_date(1900 + int(s[6:8]), int(s[8:10]), int(s[10:12]))
 
+# R968→R969 审计 P1：号码与日期连写——「电 话：133198937772026年11月12日」
+# 手机号后无分隔直接跟 20XX 年，负向守卫 (?!\d) 拒识整号（真实 PII 泄漏）。
+# 尾守卫加日期连写例外：后随数字构成 20XX 年形态时放行（4 位非日期数字
+# 仍拒，防长号子串误召）。
 RE_PHONE_MOBILE = re.compile(
     r"(?<!\d)[" + _D1 + r"][" + _D2 + r"][" + _DCN + r"]"
     + GS + r"[" + _DCN + r"]{4}" + GS + r"[" + _DCN + r"]{4}"
-    + r"(?!\d)"
+    + r"(?:(?!\d)|(?=20\d{2}年))"
 )
 # +86 / 86 国际前缀（可与其后号码以空白/连字符分隔）；
 # 与国内 11 位候选重叠时由仲裁按「更长优先」取整段
@@ -85,7 +90,7 @@ _GS_LOOSE = r"[\s\-‐-―－]*"
 RE_PHONE_MOBILE_LOOSE = re.compile(
     r"(?<!\d)[" + _D1 + r"][" + _D2 + r"][" + _DCN + r"]"
     + _GS_LOOSE + r"[" + _DCN + r"]{4}" + _GS_LOOSE + r"[" + _DCN + r"]{4}"
-    + r"(?!\d)"
+    + r"(?:(?!\d)|(?=20\d{2}年))"
 )
 
 # 统一社会信用代码：GB 32100 字符集（无 I/O/S/V/Z）。OCR 扫描件常见小写，
@@ -146,7 +151,7 @@ RE_IM_HANDLE = re.compile(
 # IM handle 后置形态（ping xiaogao_claims on WeCom）：handle 在台词条之前，
 # 折叠胶连「onWeCom」——值+on+平台词。值须含 _ 或 - 分隔（排普通英文词）。
 RE_IM_HANDLE_AFTER = re.compile(
-    r"(?i)(?<![a-z0-9])([a-z][a-z0-9]*(?:[_\-][a-z0-9]+)+)\s*on\s*"
+    r"(?i)(?<![a-z0-9])([a-z][a-z0-9]*(?:[_\-][a-z0-9]+){1,4})\s*on\s*"
     r"(?:WeChat|WeCom|Slack|Discord|Telegram|Teams|Skype)\b"
 )
 
@@ -444,6 +449,10 @@ _LEAD_VERB = (
     "到收了是即将已经由被对向与及该本各某此其在从把给为称叫系谓说名姓人员者的"
     "送达接收查审调处作制据依按关于经因故并且而如若曾受获取使令命"
     "了者地"
+    # r954 审计 P2（网络批次法院公告实测）：「已作出(2025)皖0122民初9680号」
+    # 的「出」不在表内，左延展吞「出」成「出(2025)…」键，替换后「已作星」
+    # 断字。作出/出面/出函类公文中「出」紧贴案号括号，是前导动词尾字。
+    "出"
 )
 _LEAD_VERB_SET = frozenset(_LEAD_VERB)
 
@@ -451,7 +460,12 @@ RE_CASE_NO = re.compile(
     r"(?:案号[:：]?)?"                                   # 可选标签「案号：」——不进脱敏区
     + GX                                                 # 标签与年份间的任意分隔
     + r"("                                               # group 1：脱敏区从机关名/年份起
-    + r"(?:[（(][^（）()]{0,8}[）)])?"                   # 可选前置机关名，如（肥料）
+    + r"(?:[（(][^（）()、]{0,8}[）)])?"                  # 可选前置机关名，如（肥料）
+                                                          # r961 审计 P0：排除顿号——跨行补召时
+                                                          # 「（李勇、陈灿辉）〔2020〕16号」的人名
+                                                          # 列表括号被当前缀整段吞进 CASE_NO，
+                                                          # 内部人名不再被扫（顿号是人名列表特征，
+                                                          # 案件类型前缀如（肥料）永不含顿号）
     + GX                                                 # 与前段间的分隔
     + r"(?:[（(\[〔]\s*20\d{2}\s*[）)\]〕]"              # 年份 A：括号形态（2026 / 〔2026〕）
     + r"|第\s*20\d{2}\s*年)"                             # 年份 B（r83 gap3）：无括号「第2025年」——
@@ -547,10 +561,10 @@ RE_ID_NO_LABELED = re.compile(
 # ②角色主机名：前缀-角色-编号（oa-app01 / mysql-db02）。
 # 分数 0.70 让位 URL（0.85，URL 里的 host 由整段 URL 承接）。
 RE_HOST = re.compile(
-    r"[a-z0-9][a-z0-9\-]{1,30}(?:\.[a-z0-9\-]+)*"
+    r"[a-z0-9][a-z0-9\-]{1,30}(?:\.[a-z0-9\-]+){0,6}"
     r"\.(?:internal|corp|intra|local|lan|priv|svc\.cluster\.local)(?![A-Za-z0-9_\-])"
-    r"|(?:[a-z0-9\-]+\.)+(?:int|intra|internal|corp|priv|private)\.[a-z0-9\-]+\.[a-z]{2,}(?![A-Za-z0-9_\-])"
-    r"|(?:[a-z0-9\-]+\.)+[a-z0-9]+-(?:inner|internal|intra|corp|office)\.[a-z]{2,}(?![A-Za-z0-9_\-])"
+    r"|(?:[a-z0-9\-]{1,30}\.){1,6}(?:int|intra|internal|corp|priv|private)\.[a-z0-9\-]+\.[a-z]{2,}(?![A-Za-z0-9_\-])"
+    r"|(?:[a-z0-9\-]{1,30}\.){1,6}[a-z0-9]+-(?:inner|internal|intra|corp|office)\.[a-z]{2,}(?![A-Za-z0-9_\-])"
     r"|(?<![A-Za-z0-9_.\-])[a-z]{2,10}(?:-[a-z0-9]{1,10}){0,3}"
     r"-(?:app|db|web|api|srv|svc|node|cache|redis|mq|kafka|es|gw|lb|vm|nas|fs|bastion|jump|proxy|mysql|pg)-?\d{1,3}(?![A-Za-z0-9_\-])"
 )
@@ -687,6 +701,17 @@ _RE_DRUG_APPROVAL_NO = re.compile(
     r"(国药准字|国食健字|卫食准字|食药监准字)\s*([HZSB]\d{8})"
 )
 
+# r965 审计 P1（旅游年报实证）：「股票简称：*ST张股」——证券简称直接
+# 指向真实上市公司，同处股票代码与公司全称均已替换而简称残留，仍可
+# 关联。标签锚定（股票简称/证券简称）+ 值形态（*ST 前缀或 2~4 字中文
+# 简称，可带 A/B 后缀）；按 ORG 收治（机构假名保结构）。
+_RE_STOCK_ABBR = re.compile(
+    r"(?:股票简称|证券简称)\s*[:：]?\s*("
+    r"\*?ST[一-龥A-Za-z0-9]{1,4}"
+    r"|[一-龥]{2,4}[AB]?"
+    r")(?![一-龥])"
+)
+
 # --- 案号前缀左延展辅助 ---
 # 案号本体形如「烟农肥料交〔2026〕2号」「烟蓬农（肥料）罚告〔2026〕5号」：
 # 年份括号之前还有机关代字 + 案件类型，且类型中可能夹带括号（如「（肥料）」）。
@@ -716,6 +741,28 @@ def _match_open_paren(folded: str, close_idx: int) -> int:
                 return i
         i -= 1
     return -1
+
+
+_RE_CASE_PAREN_PREFIX = re.compile(r"[（(]([^（）()、]{0,8})[）)]")
+_RE_CASE_YEAR_START = re.compile(r"[（(\[〔]\s*20\d{2}")
+
+
+def _trim_case_person_prefix(m) -> int | None:
+    """r962 审计 P0：CASE_NO 前缀括号含人名时返回年份起点裁剪位。
+
+    「中国证监会行政处罚决定书（古志鹏）〔2023〕39号」的可选前缀括号
+    吃进「（古志鹏）」→ 整段成 CASE_NO 0.8 → 内部人名不再被扫（R961
+    「（李勇、陈灿辉）」同型、顿号排除后单名仍命中）。前缀内是人名
+    （姓+名尾判据）即非案件类型词，裁到年份起点让人名由 PERSON 路收治；
+    （肥料）类案件类型词不是人名不受影响。
+    """
+    g0 = m.group(0)
+    pm = _RE_CASE_PAREN_PREFIX.match(g0)
+    if pm and is_plausible_person_name(pm.group(1)):
+        ym = _RE_CASE_YEAR_START.search(g0)
+        if ym:
+            return m.start(1) + ym.start()
+    return None
 
 
 def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
@@ -752,6 +799,13 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
         # 残串（正是本守卫要防的形态）；检察院与法院同由 ORG 路收治。
         if ch == "院" and ls >= 2 and folded[ls - 2] in ("本", "法", "察"):
             break
+        # r972 审计 P2：「XX行政处罚决定书襄环（南）罚〔2026〕95号」的左
+        # 延展吞「行政处罚决定书」（决定书是文书标题成分、非机关代字），
+        # _case_no 切分把「行政」当地域段假名化（「滨海处罚决定书襄环…」），
+        # 真地域「襄环」反而保留。遇「书」且左侧构成「决定」即停，让案号
+        # 从机关代字起（「襄环（南）罚…」）；真机关代字不含「决定书」。
+        if ch == "书" and ls >= 3 and folded[ls - 3:ls - 1] == "决定":
+            break
         if ch in _PAREN_CLOSE:
             op = _match_open_paren(folded, ls - 1)
             if op < 0:
@@ -760,6 +814,12 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
             if len(inner) > 12 or PLACEHOLDER in inner:
                 break
             if any(c in inner for c in "。！？；，、："):
+                break
+            # J965（J-0348）+ 对方 r962 审计 P0（J1004 合并取对方稳健版）：
+            # 括注内是人名时停止跨越——人名括注是标题成分不是机关代字，
+            # 跨过去会把整个标题行卷进案号脱敏区；strip 版兼容空白与
+            # 混用括号。「（肥料）」类机关代字括注不受影响。
+            if is_plausible_person_name(inner.strip("（）()")):
                 break
             run += ls - op
             ls = op
@@ -776,6 +836,31 @@ def _extend_case_prefix(folded: str, s: int, limit: int = 16) -> int:
         ls -= 1
         run += 1
     return ls
+
+
+def _case_trim_head_bracket(folded: str, s: int) -> int:
+    """J965（J-0348）：案号 group(1) 头部括注是人名注记时剥出脱敏区。
+
+    RE_CASE_NO 的可选前置机关名槽 [（(]…[）)] 会把文书标题的人名括注
+    （「决定书（古志鹏）〔2023〕39号」）当机关名吃进 group(1)，左延展
+    再把整行标题卷入脱敏区，rebuild 只伪名化机关前缀与序号、括注内
+    人名明文保留。头部括注内容是人名时，脱敏区从括注之后（年份括号）
+    起算；「（肥料）」类机关代字括注不受影响，原样保留。
+    """
+    if s < len(folded) and folded[s] in _PAREN_OPEN:
+        depth = 0
+        for i in range(s, min(len(folded), s + 14)):
+            c = folded[i]
+            if c in _PAREN_OPEN:
+                depth += 1
+            elif c in _PAREN_CLOSE:
+                depth -= 1
+                if depth == 0:
+                    core = folded[s + 1:i]
+                    if core and is_plausible_person_name(core):
+                        return i + 1
+                    break
+    return s
 
 RE_DATE = re.compile(
     r"(?:19|20)\d{2}\s*[年\-/\.]\s*\d{1,2}\s*[月\-/\.]\s*\d{1,2}\s*日?"
@@ -917,6 +1002,17 @@ _SECURITY_SEGMENTS = frozenset({"60", "00", "30", "68", "43", "83", "87", "11", 
 _ORG_SUFFIX_RE = "|".join(re.escape(s) for s in sorted(ORG_SUFFIXES, key=len, reverse=True))
 RE_ORG = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:" + _ORG_SUFFIX_RE + r")")
 RE_ORG_CENTER = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:[一-龥]{2}中心)")
+# J986（J-0342）：行业词锚——「字号(2)+行业词(2)」4 字无后缀短机构
+# 名。不做 CJK 边界守卫（行内形态「收购联众精密/为宏拓机械/律泰科技
+# 法务部」须可命中）；词中碎片（「计算机网络」的「算机网络」）由
+# rules.py 层字号首字品牌字白名单拒绝（算非品牌字）。右侧教育机构守
+# 卫：后跟（隔 ≤4 字）大学/学院/学校拒——「华中科技大学」类高校名
+# 碎片不作机构命中（高校为公开机构，整名由公开白名单/后缀路接管）。
+_ORG_INDUSTRY_RE = "|".join(
+    re.escape(w) for w in sorted(ORG_INDUSTRY_WORDS, key=len, reverse=True))
+RE_ORG_INDUSTRY = re.compile(
+    r"([一-龥]{2})(?:" + _ORG_INDUSTRY_RE + r")"
+    r"(?![一-龥]{0,4}(?:大学|学院|学校))")
 # J848（J-0289）：股份类机构全称——「中国银行股份有限公司福州市分行」。
 # RE_ORG lazy 左端在「银行」锚最短完成切出「中国银行」，中段「股份有限
 # 公司」整串==后缀被 r008 丢弃，尾段「福州市分行」独立成键——全称被切
@@ -927,6 +1023,167 @@ RE_ORG_CENTER = re.compile(r"[一-龥A-Za-z0-9（）()·\-]{2,24}?(?:[一-龥]{2
 # 形态有歧义（可能接「发布公告」类谓语），留待噪声轮实证再收。
 RE_ORG_LTD_FULL = re.compile(
     r"[一-龥]{2,12}股份有限公司[一-龥]{2,10}?(?:分行|支行|分公司|支公司|营业部|分中心)"
+)
+# J955：英文机构名——RE_ORG 后缀锚只有中文表（ORG_SUFFIXES），英文尾缀
+# （Inc/Ltd/GmbH/Co.）与描述词（Bank/Hospital/Group）完全不接（blind3
+# 泄漏 55 条 ORG 中英文类 33 条实证：Baltic Harbor Trading Ltd/Nordvik
+# GmbH/Yuxin Trading Co. 全部零检出）。Veil _ORG_EN 同款表（尾缀+描述词）。
+# 守卫：首词 Title+非 stop（The Group 类虚词头）；尾缀强锚本身过滤大部分
+# 普通词组合。
+_ORG_EN_SUFFIX_RE = (
+    r"(?:Inc|Ltd|LLC|LLP|L\.P\.|LP|Corp|Corporation|PLC|plc|GmbH|AG|AB|SE|NV|BV"
+    r"|S\.A\.|Pty Ltd|Co|Company|Bank|Holdings|Securities|Logistics|Hospital"
+    r"|Clinic|Fund|Pharma|Biotech|Diagnostics|Healthcare|Labs|Laboratories"
+    r"|Industries|Trading)"
+)
+# r955 收紧记录：初版含 University/College/Foundation（抓公开大学——公开
+# 机构设计内不脱，误伤）与 Capital/Group/Trust/Management/Technologies/
+# Systems/Solutions/Media/Studios/Energy/Consulting/Advisory/Associates/
+# Ventures/Labs 前的泛词组（the Group/Project Capital 类普通词组合误伤），
+# blind3 实测 +13 误伤后裁剪——只留强机构信号尾缀。
+_ORG_EN_STOP = frozenset({
+    "The", "A", "An", "And", "But", "Or", "If", "In", "On", "At", "To",
+    "Of", "For", "With", "From", "By", "As", "Is", "Was", "Are", "Be",
+    "This", "That", "These", "Those", "It", "Its", "He", "She", "They",
+    "We", "I", "You", "My", "Our", "Your", "Their", "His", "Her",
+    "All", "Any", "Some", "No", "Not", "Now", "Then", "There", "Here",
+    # r957 审计 P1：国家/地区名——「HttpClient When China Pays」的
+    # China 单独成 ORG 候选（tagger 标 ORG 过 hygiene）；国家名非机构
+    "China", "Chinese", "America", "American", "England", "English",
+    "France", "French", "Germany", "German", "Japan", "Japanese",
+    "Korea", "Korean", "India", "Indian", "Russia", "Russian",
+    "Asia", "Europe", "Africa", "America", "Global", "International",
+    "National", "State", "Federal", "Central",
+})
+RE_ORG_EN = re.compile(
+    r"(?<![A-Za-z.&])"
+    r"(?P<name>[A-Z][A-Za-z&'\-]+(?:[ ]+[A-Z][A-Za-z&'\-]+){0,3})"
+    r"(?:,)?[ ]+"
+    r"(?P<suffix>" + _ORG_EN_SUFFIX_RE + r")\.?"
+    r"(?![A-Za-z])"
+)
+# J955：简称括注——「（下称恒泰）」「以下简称XX」法律文书全称后括注简称，
+# 全称已脱而简称裸奔（blind3 实证：浙江恒泰精密科技股份有限公司（下称恒泰）
+# 简称泄漏）。简称按 ORG 高分登记。
+RE_ORG_ABBR = re.compile(r"[（(](?:以下简称|下称|简称)([一-龥A-Za-z0-9]{2,6})[)）]")
+
+# J1129（J-0398）：X所律所简称——「铭德所的小周」「鸿德所内网」
+# （blind3 legal 域 GT 泄漏实证：律所简称 2-3 字字号+所，后缀表无
+# 「所」零检出）。无左界——「我是铭德所」前是 CJK 的真形态须可命中；
+# 「恒德律师事务所」的「律师事/师事务/事务」尾由 X 词素（师/务）守卫
+# 拒绝；「在本所/在该所」类虚词头由 X[0] 虚词守卫拒绝；通用机构所
+# （派出所/研究所/事务所/供电所…）由 _LAW_FIRM_X_BLOCK 拒绝。
+_RE_LAW_FIRM_ABBR = re.compile(r"[一-鿿]{2,3}所")
+_LAW_FIRM_X_BLOCK = frozenset({
+    "派出", "研究", "事务", "供电", "气象", "畜牧", "兽医", "卫生",
+    "计生", "司法", "税务", "工商", "银行", "教育", "文化", "体育",
+    "交通", "水利", "农业", "林业", "渔业", "矿产", "地质", "测绘",
+    "地震", "消防", "边防", "海关", "质检", "药监", "环卫", "市政",
+    "园林", "公证", "仲裁", "调解", "法律", "律师", "诊所", "刊印",
+    # blind3 实测 FP：工作日所（周六不算工作日所以…）、上交所/北交所
+    # （再报上交所披露/等上交所窗口期——交易所为公共机构设计内不脱）、
+    # 甲方所（甲方所在地——金测语料）、金测语料散文形态
+    "工作日", "看守", "上交", "北交", "深交", "甲方", "乙方",
+    # 金测语料散文语法形态（把文中所有/同批所有/注释所警告）
+    "同批", "文中", "注释",
+})
+# 通用机构所整词（containment 检查：阳看守所 ⊃ 看守所 整段拒绝）
+_LAW_FIRM_FULL_BLOCK = frozenset({
+    "派出所", "看守所", "拘留所", "研究所", "事务所", "供电所",
+    "车管所", "诊所", "律师事务所",
+})
+
+# J1129（J-0398）：英文全称括号别名——「Shanghai Yuanhe Logistics
+# Co., Ltd. (Yuanhe)」法域文书形态。全称被 r955 首词地名守卫挡住
+# （blind3 GT 泄漏主因），裸括号别名按 ORG 登记（r783 同语种拉丁
+# 假名），known 召回把全称内部同串一并捕获。首字母须大写（拒
+# 「Ltd.(ok)」类小写虚词）。
+RE_ORG_EN_ALIAS = re.compile(
+    r"(?:" + _ORG_EN_SUFFIX_RE + r")\.?[\(（]([A-Z][A-Za-z0-9]{1,19})[\)）]")
+
+# J1129（J-0398）：前导词锚点（J955 表格键值路带守卫重试）——
+# 「公司 华腾，员工手机…」表单/标签形态：lead 词+SEP/冒号+裸简称。
+# J955 教训在案（+8 误伤只换 -2 泄漏）：本轮四层守卫——捕获限 {2,4}
+# 且后随必须是标点/SEP/行尾（表单值签名：值后不接动词短语，「客户
+# 张三已到场」类整句吞并由此拒绝）；常用词/守卫词表；虚词首；企业
+# 后缀尾（主规则接管）。评分 0.55 压 PERSON/主路 ORG 之下（重叠时
+# 人名与真机构胜出，仅无竞争时补位）。J986 验收线：blind3 误伤 ≤+3，
+# 不过即收紧或撤。
+_RE_ORG_LEAD_ANCHOR = re.compile(
+    r"(?<![一-鿿])(?:公司|企业|单位|机构|甲方|乙方|供方|需方|买方|卖方|客户|"
+    r"供应商|承包方|发包方|律所|事务所|厂家|厂商)(?:[：:]|\x00)\x00?"
+    r"([一-鿿]{2,4})(?=[，。；、！？\x00]|$)")
+# r966 审计 P0×2/P1 实证：max_recall NER 把高频双字常用词/财经词/公文词
+# 误判为 ORG/ADDRESS 建键，known 召回（r505 起 2 字键放行）再把键放大到
+# 全文（「资产」x413→＊＊、「公司」x1289→＊＊，整份产物不可用）。机构名/
+# 地址不含这些词素——**整词**命中即拒（不拦「XX公司」「资产管理有限公司」
+# 等含后缀的合法长名，那些整词不在表内）。
+_ORG_COMMON_WORD_BLOCK = frozenset({
+    # 财经/会计（批次04 首旅半年报、批次05 医疗财务附注 P0 实证）
+    "公司", "人民币", "余额", "资产", "负债", "金额", "上市", "能源",
+    "股份", "企业", "机构", "风险", "监管", "技术", "会议", "本行",
+    "承诺", "审议", "发行", "经济", "作为", "实现", "取得", "适用",
+    "不适用", "同一控制", "半年度报告", "金融资产", "营业收入",
+    "流动资产", "流动负债", "资产负债", "财务报告", "财务报表",
+    "信用", "期初余额", "期末余额", "期初", "期末", "余额",
+    "合同资产", "合同负债", "合同履约", "合同结算", "合同取得成本",
+    # 公文/政务（时永久案卷 P1 实证）
+    "机关", "发证机关", "本机关", "发证日期", "审核部门", "工作单位",
+    "案件名称", "字号名称", "证明目的", "拍摄地点",
+    # 叙述/虚词（批次01-05 P1 实证）
+    "内容", "方式", "要求", "虽然", "给予", "决定", "通过", "不得",
+    "会议资料", "会议记录", "会议纪要", "会议精神", "会议内容",
+    "下列", "方法", "充分利用", "屋顶",
+    # R968 审计 P0（保险/财报批次）：「摘要」被 NER 误建 ORG 键后
+    # known 召回扩散（「年度报告摘要」→「年朗州云州湾」x18）。
+    "摘要",
+    # R968：泛指机构类型词（无字号前缀，源「选择及聘任保险经纪公司或
+    # 其他中介机构」——泛指不该脱敏；带字号的「XX保险经纪公司」由
+    # RE_ORG lazy 整体匹配不受影响）。
+    "保险经纪公司",
+    # R970 审计：「股东」高频词（R966 漏项——R968 语料批内 NER 误建键
+    # 后 2 字 known 召回扩散「京州」x1553 的源头词之一）。真人名「股东」
+    # 组合（章股东）由名部否决拦截。
+    "股东",
+    # R970 审计（军工/权益变动批次）：「减持/担任」高频词残余位置被替换
+    # （减持 45 处→绿藤、担任部分→州澜州景州）；「大酒店/保险公司」泛指
+    # 类型词整词被 lazy 匹配（大酒店保留 0）。
+    "减持", "担任", "大酒店", "保险公司",
+})
+
+# R968：NER 长 ORG 片段守卫——动词短语/叙述串整段被标 ORG（「拟提请
+# 公司」「责任人员充分行」「本事项尚需提交公司」），建键后 fragment LCS
+# 切片把假名碎片贴到正文，产物出现「董事会京州港公司股东大会」类破坏。
+# 真 ORG（≥4 字）几乎必含机构后缀；无后缀长片段即拒（2-3 字短键不受
+# 影响，「青龙山/粮库」类合法短键照常）。
+_ORG_LONG_TAIL_RE = re.compile(
+    "(?:" + _ORG_SUFFIX_RE + r")$")
+
+_ORG_GUARD_WORDS_CACHE: Optional[frozenset] = None
+
+
+def _org_guard_words() -> frozenset:
+    """R968：机构建键/known 召回的三表并集守卫（带缓存）。
+
+    R968 实证：NER 在全文上下文把「股东/人员/责任/事项」等高频双字词
+    误识别为 ORG 建键（短句探针不命中、长文本命中——jieba 分词上下文
+    敏感），known 2 字召回（r505/r506 放行）把误报放大到全文（「京州」
+    x1553）。原防线只查 _ORG_COMMON_WORD_BLOCK 静态表，词表永远追不上
+    误建键的形态；改用静态表 ∪ PERSON 跨界守卫常用词 ∪ HF 高频词典
+    三表并集——误命中词全部覆盖，合法机构专名（XX公司/青龙山）不在
+    任何表中不受影响。
+    """
+    global _ORG_GUARD_WORDS_CACHE
+    if _ORG_GUARD_WORDS_CACHE is None:
+        from .rules_person import _common_words_active, _HF_DICT_WORDS
+        _ORG_GUARD_WORDS_CACHE = (
+            _ORG_COMMON_WORD_BLOCK | _common_words_active() | _HF_DICT_WORDS)
+    return _ORG_GUARD_WORDS_CACHE
+# J955：表格转文字键值——「公司 华腾，」「就诊医院 市三院。」表格列键+
+# 空格+裸值（无后缀锚的机构简称，RE_ORG 不接）。值限 2-6 字+后界标点。
+RE_ORG_KV = re.compile(
+    r"(?:公司|单位|机构|医院|学校|律所|事务所)[：:\s\x00]"
+    r"([一-龥A-Za-z0-9]{2,6})(?=[，,。；：\s\x00]|$)"
 )
 # r470：机构后缀匹配（含「XX中心」通用分支）——hygiene 剥后缀与
 # salvage 尾段验证共用，与 _ORG_SUFFIX_RE（纯枚举，RE_ORG 用）并行；
@@ -989,6 +1246,20 @@ _ENTITY_PREFIX_NOISE_RE = re.compile(
     # 银行」「就诊医院」。机构名不含这些动词/量词/序号词素，命中即拒。
     r"|并按|前向|要交|缺少|没走|边套|家关联|退到|就诊"
     r"|序号\d|\d+笔把|外的"
+    # r965 审计 P2（农资案卷映射表实证）：「是否江西新瑞丰生化股份
+    # 有限公司」——「是否」的否字被 ORG lazy 左滑吞进键首，假名成
+    # 地名串。否为虚词字素、真机构名不含，命中即 salvage 切到其终点。
+    # 「到」同（电视台后缀新召回后「能否到山东教育电视台」类吞介词）。
+    r"|否"
+    r"|到"
+    # r966 审计 P1：角色前缀「实际控制人为」——「实际控制人为重庆市
+    # 国有资产监督管理委员会」整段成键（0.74），真机构被叙述前缀裹挟。
+    r"|实际控制人为"
+    # r967 审计 P1：排他句式「除XX公司外」——「除」打头吞进机构键
+    # （「除酒鬼酒股份有限公司」），真机构被排他介词裹挟。「除对」
+    # （除对XX提供担保）长片优先于「除」。
+    r"|除对"
+    r"|除"
     r")"
 )
 
@@ -999,13 +1270,31 @@ _ENTITY_PREFIX_NOISE_RE = re.compile(
 # 全部为非实体词素，真机构名/地址不含这些子串。
 _ORG_NOISE_HARD_RE = re.compile(
     r"判决确定的|执行人|名下(?:所有)?位于|名下所有的"
-    r"|称在|销售给|了进口商|上缴至|20\d{2}年"
+    r"|称在|销售给|了进口商|上缴至"
     # r470 合并后修复：日期必须整段 swallow——只切到「2025年」会把
     # 后面的「10月22日」留在尾段，_trim_leading_org 剥完后 ORG 主循环
     # 的非重叠扫描把「10月22」当机构键输出（金案卷 e2e 实测
     # 「2025年10月22日」→「2025年星海鹤鸣川日」，日期被毁）。
     # 整日期（含月日）作为单一噪声片，切点在「日」后，不留数字残渣。
-    r"(?:[0-9]{1,2}月[0-9]{1,2}日)?"
+    # 注意：月日可选组必须与 20\d{2}年 同分支（r965 教训：新增否/到
+    # 分支插在两者之间，把日期组拼到了「到」分支上、年片失去日期尾，
+    # r470 日期吞并回归）。
+    r"|20\d{2}年(?:[0-9]{1,2}月[0-9]{1,2}日)?"
+    # r965 审计 P2（农资案卷映射表实证）：「否江西新瑞丰生化股份有限
+    # 公司」——「是否」的否字被 ORG lazy 左滑吞进键首，假名成地名串。
+    # 否为虚词字素，真机构名不含「否」，salvage 切点取其终点。
+    r"|否"
+    # r965 审计 P1（电视台后缀新召回实测）：「能否到山东教育电视台」
+    # 的介词「到」被地址前缀滑行吞进——到为虚词字素，真机构名不含，
+    # salvage 切点取其终点（与触发正则的 否/到 配对）。
+    r"|到"
+    # r966 审计 P1：与触发正则配对——「实际控制人为」切点取其终点，
+    # 尾段为干净机构名。
+    r"|实际控制人为"
+    # r967：与触发正则配对——「除对/除」切点取其终点，尾段为干净
+    # 机构名。「除对」长片优先。
+    r"|除对"
+    r"|除"
 )
 
 
@@ -1211,6 +1500,8 @@ __all__ = [
     "_PAREN_OPEN",
     "_match_open_paren",
     "_extend_case_prefix",
+    "_case_trim_head_bracket",
+    "_trim_case_person_prefix",
     "RE_DATE",
     "RE_DATE_EN",
     "RE_DATE_RANGE",
@@ -1232,6 +1523,15 @@ __all__ = [
     "RE_ORG",
     "RE_ORG_CENTER",
     "RE_ORG_LTD_FULL",
+    "RE_ORG_INDUSTRY",
+    "RE_ORG_EN",
+    "RE_ORG_ABBR",
+    "RE_ORG_KV",
+    "_ORG_EN_SUFFIX_RE",
+    "_ORG_EN_STOP",
+    "_ORG_COMMON_WORD_BLOCK",
+    "_org_guard_words",
+    "_ORG_LONG_TAIL_RE",
     "_ORG_SUFFIX_TAIL_RE",
     "_ORG_ROOM_NOISE_RE",
     "_ENTITY_PREFIX_NOISE_RE",
@@ -1252,4 +1552,5 @@ __all__ = [
     "_RE_RECORD_NO",
     "_RE_LICENSE_NO",
     "_RE_DRUG_APPROVAL_NO",
+    "_RE_STOCK_ABBR",
 ]

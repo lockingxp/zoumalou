@@ -38,7 +38,7 @@ import io
 import os
 import re
 import zipfile
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from lxml import etree
 
@@ -224,6 +224,66 @@ _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff",
                ".webp", ".jp2", ".jpx", ".j2k")
 
 
+# R982（J-0371 混合页检测）：OFD 版「可搜索扫描件」= 某页 ImageObject 的
+# Boundary 覆盖近整页（≥0.5）且同页有 TextCode。与 PDF J-0368 同口径。
+# 这类页若只走文本层等长替换，图片像素中的原文原样保留；须按扫描页
+# 强调 OCR 涂黑（即使 skip_images 口径——文档内嵌图片本就默认全脱敏）。
+_HYBRID_COVERAGE = 0.5
+
+
+def page_image_coverage(data: bytes) -> float:
+    """返回页面最大单图 Boundary 面积 / PhysicalBox 面积（0.0~1.0）。
+
+    仅解析 XML 属性，不渲染、不引入新依赖；解析失败返回 0.0（退回常规
+    路径，不阻断）。OFD 图片形状为矩形，Boundary="x y w h"；页面尺寸
+    取 ofd:Area/ofd:PhysicalBox 的 "x y w h"。取最大单图而非面积和，
+    避免多张小图叠加误判为整页扫描。
+    """
+    def _box(tag: str) -> Optional[Tuple[float, float]]:
+        m = re.search(rb"<(?:[A-Za-z]+:)?%s[^>]*>([^<]+)</(?:[A-Za-z]+:)?%s>"
+                      % (tag.encode(), tag.encode()), data)
+        if not m:
+            return None
+        try:
+            nums = [float(x) for x in m.group(1).split()]
+        except ValueError:
+            return None
+        if len(nums) < 4 or nums[2] <= 0 or nums[3] <= 0:
+            return None
+        return nums[2], nums[3]
+
+    pwph = _box("PhysicalBox")
+    if not pwph:
+        return 0.0
+    pw, ph = pwph
+    best = 0.0
+    for m in re.finditer(rb"<(?:[A-Za-z]+:)?ImageObject\b([^>]*)>", data):
+        bm = re.search(rb'Boundary="([^"]+)"', m.group(1))
+        if not bm:
+            continue
+        try:
+            nums = [float(x) for x in bm.group(1).split()]
+        except ValueError:
+            continue
+        if len(nums) >= 4 and nums[2] > 0 and nums[3] > 0:
+            best = max(best, min(1.0, (nums[2] * nums[3]) / (pw * ph)))
+    return best
+
+
+def hybrid_pages(zin: zipfile.ZipFile) -> set:
+    """预扫描返回「混合页」的 Content.xml 部件名集合（覆盖≥0.5 且有文本）。"""
+    out = set()
+    for name in zin.namelist():
+        if not name.lower().endswith(".xml"):
+            continue
+        data = zin.read(name)
+        if b"ImageObject" not in data or b"TextCode" not in data:
+            continue
+        if page_image_coverage(data) >= _HYBRID_COVERAGE:
+            out.add(name)
+    return out
+
+
 def _is_ofd_image(name: str, data: bytes) -> bool:
     """判断 OFD 包内某条目是否是栅格图片（ImageObject 的底层文件）。
 
@@ -300,6 +360,12 @@ def redact_ofd(src: str, dst: str, engine, mapping, cfg,
     try:
         with zipfile.ZipFile(src, "r") as zin:
             names = zin.namelist()
+            # R982：预扫描混合页（整页扫描图+文本层），按页名关联本页图片。
+            _hybrid = hybrid_pages(zin)
+            _hybrid_img_prefixes = set()
+            for _page in _hybrid:
+                _dir = _page.rsplit("/", 1)[0] if "/" in _page else ""
+                _hybrid_img_prefixes.add(_dir)
             # J-0008：OFD 改写会使电子签章验签失效，须显式告知（只读探测）
             _sig_n = detect_ofd_signature(names)
             if _sig_n and log:
@@ -339,6 +405,10 @@ def redact_ofd(src: str, dst: str, engine, mapping, cfg,
                     # r441 用户口径：skip_images 只管独立图片文件，文档内嵌
                     # 图片一律脱敏（见 docx_handler 注）。
                     elif _is_ofd_image(name, data):
+                        # R982：混合页标记——同页图片覆盖率≥0.5 且含文本层，
+                        # 属「可搜索扫描件」，图片像素中仍有原文，必须 OCR 涂黑。
+                        _is_hybrid = any(name.startswith(p + "/")
+                                         for p in _hybrid_img_prefixes)
                         # r175：OFD 内嵌栅格图片（印章/证件照/扫描页）。复用与
                         # docx 内嵌图片完全相同的 OCR 像素级涂黑核心；不改动
                         # 图片时保留原始字节（避免无谓重编码与 digest 漂移）。
@@ -365,7 +435,8 @@ def redact_ofd(src: str, dst: str, engine, mapping, cfg,
                                 data = buf.getvalue()
                                 total += hits
                                 if hits and log:
-                                    log(f"OFD 图片脱敏：{name} 命中 {hits} 处已像素级涂黑")
+                                    log(f"OFD 图片脱敏：{name} 命中 {hits} 处已像素级涂黑"
+                                        + ("（混合页扫描图）" if _is_hybrid else ""))
                             elif im_notes and log:
                                 log(f"OFD 图片脱敏：{name} {im_notes[0]}")
                         except Exception as exc:

@@ -276,13 +276,21 @@ def convert(src: str, dst_docx: str, log=None) -> bool:
         doc_xml, rels_xml = build_docx_xml(text, images)
         dst = Path(dst_docx)
         dst.parent.mkdir(parents=True, exist_ok=True)
+        # r953：writestr 传字符串名时 zip 条目时间=当前时间，同一 .doc 每次
+        # 转换字节不同，击穿产物逐字节可复现门禁（e2e 实测唯一差异文件即
+        # 转换件）——统一固定常数时间戳（zip 时间非语义元数据）。
+        def _fixed(name: str) -> zipfile.ZipInfo:
+            zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            return zi
+
         with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("[Content_Types].xml", _CONTENT_TYPES)
-            z.writestr("_rels/.rels", _ROOT_RELS)
-            z.writestr("word/document.xml", doc_xml)
-            z.writestr("word/_rels/document.xml.rels", rels_xml)
+            z.writestr(_fixed("[Content_Types].xml"), _CONTENT_TYPES)
+            z.writestr(_fixed("_rels/.rels"), _ROOT_RELS)
+            z.writestr(_fixed("word/document.xml"), doc_xml)
+            z.writestr(_fixed("word/_rels/document.xml.rels"), rels_xml)
             for idx, (ext, blob) in enumerate(images, 1):
-                z.writestr("word/media/image%d.%s" % (idx, ext), blob)
+                z.writestr(_fixed("word/media/image%d.%s" % (idx, ext)), blob)
         if not dst.is_file() or dst.stat().st_size <= 0:
             return False
         if log:

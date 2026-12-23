@@ -86,6 +86,8 @@ def to_machine_dict(grp, version: str = "") -> dict:
             "replaced": int(getattr(r, "replaced", 0) or 0),
             "audit_status": audit_status,
             "audit_hits": int(getattr(r, "audit_hits", 0) or 0),
+            # J1050：判定依据摘要（类型×判定路径，零原文）
+            "audit_basis": str(getattr(r, "audit_basis", "") or ""),
             "structural_summary": structural,
             "needs_review": ("warn" in structural or audit_status in
                              ("residual", "error")),

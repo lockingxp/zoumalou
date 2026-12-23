@@ -33,7 +33,8 @@ from lxml import etree
 from ..textnorm import normalize_for_key
 
 # 只有能无损抽到文本层的格式才做文本自检；word_ole(.doc)/image 无文本层。
-SUPPORTED_KINDS = frozenset({"word_zip", "sheet", "pdf", "ofd", "text"})
+# J-0323：sqlite 产物可全表抽取单元格文本，纳入残留自检。
+SUPPORTED_KINDS = frozenset({"word_zip", "sheet", "pdf", "ofd", "text", "sqlite"})
 
 # 单字键（如姓氏）在正文里合法出现的概率太高，比对只会制造误报。
 _MIN_KEY_LEN = 2
@@ -58,6 +59,10 @@ class AuditResult:
     status: str
     hits: int = 0
     note: str = ""
+    # J-0361：判定依据摘要——逐命中键的类型×判定路径计数（零原文落盘）。
+    # 例："PERSON×1 高置信；AMOUNT×2 碰撞键降级"。与「全程留痕是可采性
+    # 与免责基础」立场互补：审计不只说"命中 N 处"，还说清"为何这样判"。
+    basis: str = ""
 
 
 @dataclass(frozen=True)
@@ -94,6 +99,8 @@ class AuditContext:
     # r585：键→包含该键的假名列表，惰性构建、跨产物共享（frozen dataclass
     # 只锁字段绑定，dict 内容可原地更新）。
     cover_cache: dict = field(default_factory=dict, compare=False)
+    # J-0361：键→类型集合，仅供 AuditResult.basis 摘要（不进报告原文）
+    key_types: dict = field(default_factory=dict, compare=False)
 
 
 def k_anonymity_audit(mapping, k: int = 5) -> dict:
@@ -179,10 +186,14 @@ def build_audit_context(mapping) -> AuditContext:
     # 等于某原文键者即视为碰撞键、降级 suspect；真残留（原文键从未作任何
     # 假名出现）不受影响，仍报 residual。护栏：只取 all_pseudos ∩ keys，
     # 不引入任何新键、不改 _fully_covered 子串口径。
+    key_types: dict[str, set[str]] = {}
     for (etype, key), value in entries.items():
         if not isinstance(key, str) or len(key) < _MIN_KEY_LEN:
             continue
         keys.add(key)
+        # J-0361：键→类型集合（同键多类型并存），仅供 basis 摘要计数，
+        # 键本身已在 keys 中，零新增原文落盘。
+        key_types.setdefault(key, set()).add(etype)
         if etype == "AMOUNT":
             amount_keys.add(key)
         if isinstance(value, str) and value:
@@ -199,21 +210,40 @@ def build_audit_context(mapping) -> AuditContext:
         collision_keys,
         frozenset(all_pseudos),
         frozenset(amount_keys),
+        key_types={key: frozenset(types)
+                   for key, types in key_types.items()},
     )
 
 
 def _read_pdf(path: str) -> str:
-    """抽取 PDF 文本层（pypdf 已是工程既有依赖，不新增依赖）。
+    """抽取 PDF 文本层 + /Info 元数据值（pypdf 已是工程既有依赖，不新增依赖）。
 
     r98：用 PdfReader 的上下文管理器，退出时释放解析缓存与 BytesIO 流，
     避免大批量 PDF 产物自检时解析对象一直存活推高峰值内存。
+    r1101（J-0396）：/Info 的 PII 承载字段（/Author /Title /Subject
+    /Creator /Keywords）与文本层一并纳入自检——clone_from 会让源元数据
+    残留产物（J1101 探针实证四字段全残留），只查文本层时该泄漏通道对
+    自检不可见。元数据值作独立块（\x01 哨兵分隔，与 r523 块边界同口径）
+    拼进被检文本；clean_metadata=True（默认）时写端已清空，此处通常为
+    空不产生命中；用户显式关闭元数据清理时残留照实上报（审计诚实优先
+    于配置迁就）。/Producer 与日期类样板字段不纳入——空白 PDF 的默认
+    /Producer='pypdf' 会把「无文本层」判定顶成非空文本（r98 空白 PDF
+    回归实证），且两者从不承载 PII。
     """
     from pypdf import PdfReader
 
     try:
         with PdfReader(path) as reader:
-            return "\n".join(page.extract_text() or ""
-                             for page in reader.pages)
+            parts = [page.extract_text() or "" for page in reader.pages]
+            meta = reader.metadata
+            if meta:
+                pii_keys = ("/Author", "/Title", "/Subject",
+                            "/Creator", "/Keywords")
+                vals = [str(meta[k]) for k in pii_keys
+                        if meta.get(k)]
+                if vals:
+                    parts.append("\x01".join(vals))
+            return "\n".join(parts)
     except Exception as exc:
         # 第三方解析器可能抛 PdfReadError / FileNotDecryptedError / ValueError
         # 等多种类型；统一转成**可见**的自检失败，不吞掉、不假装通过。
@@ -307,6 +337,45 @@ def _read_text(path: str) -> str:
     return raw.decode("utf-8", errors="ignore")
 
 
+def _read_sqlite(path: str) -> str:
+    """sqlite 产物文本抽取（J-0323）：全表全部文本/数值单元格拼接。
+
+    只读连接（mode=ro）不触碰产物；BLOB/None 跳过，数值转字符串
+    （手机号可能以整数存储）。空库返回空串 → 走 no_text_layer 口径。
+    """
+    import sqlite3
+    from urllib.parse import quote
+
+    uri = "file:" + quote(path.replace("\\", "/")) + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error as exc:
+        # 损坏/误路由文件：转 OutputAuditError 走 audit_output 的可见
+        # error 通道（sqlite3.Error 不在其捕获清单内，裸抛会掀翻调用方）。
+        raise OutputAuditError(f"sqlite 打开失败：{exc}") from exc
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+        parts: list[str] = []
+        for (tname,) in cur.fetchall():
+            q = '"' + tname.replace('"', '""') + '"'
+            cur.execute(f"SELECT * FROM {q}")
+            for row in cur.fetchall():
+                for v in row:
+                    if isinstance(v, str):
+                        parts.append(v)
+                    elif isinstance(v, (int, float)):
+                        parts.append(str(v))
+        return "\n".join(parts)
+    except sqlite3.Error as exc:
+        raise OutputAuditError(f"sqlite 读取失败：{exc}") from exc
+    finally:
+        conn.close()
+
+
 def extract_output_text(path: str, kind: str) -> str:
     """按格式抽取产物文本；不支持的格式直接抛 OutputAuditError。"""
     if kind == "pdf":
@@ -315,6 +384,8 @@ def extract_output_text(path: str, kind: str) -> str:
         return _read_zip_xml(path)
     if kind == "text":
         return _read_text(path)
+    if kind == "sqlite":
+        return _read_sqlite(path)
     raise OutputAuditError(f"不支持自检的格式：{kind}")
 
 
@@ -397,6 +468,27 @@ def _valid_positions(folded: str, key: str) -> list:
         start = pos + 1
 
 
+def _pseudo_cover_map(folded: str, ctx: AuditContext) -> bytearray:
+    """产物内全部假名出现区间的逐字符覆盖标记（r969/J-0344）。
+
+    返回 bytearray：1 = 该字符落在某个假名出现区间内。联合覆盖
+    供「键的出现横跨多个相邻假名接缝」的判定使用（单假名包含是
+    其特例）。
+    """
+    cover = bytearray(len(folded))
+    for p in ctx.all_pseudos:
+        if not p:
+            continue
+        start = 0
+        while True:
+            i = folded.find(p, start)
+            if i < 0:
+                break
+            cover[i:i + len(p)] = b"\x01" * len(p)
+            start = i + 1
+    return cover
+
+
 def _covering_pseudos(ctx: AuditContext, key: str) -> tuple:
     """包含 key 的假名列表（r585，惰性构建、跨产物缓存）。
 
@@ -411,14 +503,13 @@ def _covering_pseudos(ctx: AuditContext, key: str) -> tuple:
     return cached
 
 
-def _fully_covered(folded: str, ctx: AuditContext, key: str,
-                   positions: list) -> bool:
-    """key 的全部合法出现都落在某个假名出现区间内部（r585）。
+def _covered_strict(folded: str, ctx: AuditContext, key: str,
+                    positions: list) -> bool:
+    """r585 严格口径：key 的全部合法出现都完整落在单个假名出现区间内。
 
-    成立时该键在**本产物**里没有独立存在——命中的每个位置都是
-    「别人假名」的字面（如「物科技有限公司」落在假名
-    「江城半岛生物科技有限公司」里），不是原文残留，不计命中。
-    任一出现未被覆盖即维持命中（保守：真残留宁可误报不可放过）。
+    供 collision_keys 使用（键自身是某假名值）：该出现可能是
+    「别人的假名」，不得用联合覆盖清零，须保留 collision 降级
+    suspect 的路径（r755 语义）。
     """
     if not positions:
         return False
@@ -443,15 +534,78 @@ def _fully_covered(folded: str, ctx: AuditContext, key: str,
     return True
 
 
-def find_residual_keys(folded: str, ctx: AuditContext) -> list:
+def _fully_covered(folded: str, ctx: AuditContext, key: str,
+                   positions: list, cover: bytearray | None = None) -> bool:
+    """key 的全部合法出现的每个字符都落在假名出现区间内（r585/r969）。
+
+    成立时该键在**本产物**里没有独立存在——命中的每个位置都是
+    「别人假名」的字面，不是原文残留，不计命中。
+
+    r969（J-0344）升级为逐字符联合覆盖：键的出现可横跨两个相邻
+    假名的接缝（「淮河能源股份公司潘集发电公司」替换出的
+    「云澜京州康州公司＋某某某某公司」中「司某」切片，两假名都不
+    真包含该键）——只要每个字符都落在某假名区间内即视为伪名字面。
+    真残留的明文字符不可能落在替换区间内（替换即覆盖该处原文），
+    故无误降面。collision_keys（键自身是某假名值）退回 r585 严格
+    单包含口径，保留 r755 降级 suspect 路径。
+    任一出现存在未覆盖字符即维持命中（保守：真残留宁可误报不可放过）。
+    """
+    if not positions:
+        return False
+    if key in ctx.collision_keys:
+        return _covered_strict(folded, ctx, key, positions)
+    if cover is None:
+        cover = _pseudo_cover_map(folded, ctx)
+    for pos in positions:
+        end = pos + len(key)
+        if not all(cover[c] for c in range(pos, end)):
+            return False
+    return True
+
+
+def _all_positions_covered(folded: str, ctx: AuditContext, key: str,
+                          cover: bytearray | None = None) -> bool:
+    """key 在 folded 中的全部出现都被伪名覆盖（r969/J-0350）。
+
+    伪名「在场」不等于「覆盖」：同键多出现场景下部分明文泄漏
+    （rj962 batch-04 标题行残留因别处假名在场被降级遮蔽）必须按
+    出现位置逐一判定。供 ocr_sidecar 写盘前自检等未走
+    find_residual_keys 的简易路径复用；cover 由调用方构建一次后
+    复用（每键重建是 O(伪名数×文本长)，短键多时是热点）。
+    """
+    positions = []
+    start = 0
+    while True:
+        i = folded.find(key, start)
+        if i < 0:
+            break
+        positions.append(i)
+        start = i + 1
+    if not positions:
+        return False
+    return _fully_covered(folded, ctx, key, positions, cover)
+
+
+def find_residual_keys(folded: str, ctx: AuditContext,
+                       raw: str | None = None) -> list:
     """归一化产物文本里的「真残留」原文键列表（r585 共用核心）。
 
     三层判定，全部只依赖归一化文本与自检索引：
       1. 边界守卫（r498/r523）——独立片段才计；
-      2. 假名覆盖（r585）——全部出现都落在假名内部的不计；
+      2. 假名覆盖（r585/r969）——全部出现的每个字符都落在假名
+         区间内（单假名包含或跨假名接缝）的不计；
       3. 其余照计（真残留宁可误报不可放过）。
     audit_output（产物五态自检）与 audit_verify（CLI 审计报告第一重）
     都走本函数，两条路径的命中口径永不漂移。
+
+    J1082（J-0385）：第四层「跨行拼接幻影」守卫（传 raw 时启用）——
+    normalize_for_key 去换行会把「附件4⏎02包」拼成「附件402包」，
+    共享键「402」在拼接串上命中而产物原文并无连续 402（J1082 噪声轮
+    batch-07 实证）。命中键满足下列之一才计：
+      ①出现在任一单个原文行内（连续真残留）；
+      ②等于若干连续完整行的归一拼接（跨行包裹实体——batch-02 的
+        「醴陵市/市场/监督管理局」三整行拼接为真泄漏）。
+    两者皆非＝行尾+行头的折叠幻影，剔除。raw 缺省时保持旧口径。
     """
     hits = []
     # r674（standing「蔡某」嵌「蔡某庆」收口）：needle 是更长注册键的
@@ -464,6 +618,7 @@ def find_residual_keys(folded: str, ctx: AuditContext) -> list:
         for _k1 in ctx.keys:
             if len(_k2) > len(_k1) and _k2.startswith(_k1):
                 _ext.setdefault(_k1, set()).add(_k2[len(_k1)])
+    cover = None  # r969：逐字符联合覆盖标记，首个非碰撞键时惰性构建
     for key in ctx.keys:
         positions = _valid_positions(folded, key)
         if not positions:
@@ -485,9 +640,95 @@ def find_residual_keys(folded: str, ctx: AuditContext) -> list:
                                  and folded[pos + len(key)] in "%‰")]
             if not positions:
                 continue
-        if _fully_covered(folded, ctx, key, positions):
+        if key not in ctx.collision_keys:
+            if cover is None:
+                # r969：首个非碰撞键触发构建，全循环共享
+                cover = _pseudo_cover_map(folded, ctx)
+            # r1096（J1096 fix_residual）：掩码边界守卫——命中区间与任一
+            # 假名覆盖区间重叠者不计。真残留由纯原文字符组成（假名区间
+            # 内是假值字符）；「位于+某某路某号」的「于某」类跨边界命中
+            # 必含假名字符，是拼接幻影非泄漏（rj1095 batch-01 实证：
+            # 键「于某」误报于地址掩码「某某路某号」+ 前字「位于」的于）。
+            # 碰撞键不走此过滤（r755 降级 suspect 路径保留）。
+            positions = [p for p in positions
+                         if 1 not in cover[p:p + len(key)]]
+            if not positions:
+                continue
+            if _fully_covered(folded, ctx, key, positions, cover):
+                continue
+        elif _fully_covered(folded, ctx, key, positions):
             continue
         hits.append(key)
+    # J1082（J-0385）：跨行拼接幻影守卫（见函数 docstring 第四层）。
+    if raw is not None and hits and "\n" in raw:
+        _nl = [normalize_for_key(_ln) for _ln in raw.splitlines()]
+        _kept = []
+        for _k in hits:
+            _real = any(_k in _ln for _ln in _nl)
+            if not _real:
+                for _i in range(len(_nl) - 1):
+                    _acc = _nl[_i]
+                    if not _acc or len(_acc) > len(_k):
+                        continue
+                    for _j in range(_i + 1, len(_nl)):
+                        _acc += _nl[_j]
+                        if _acc == _k:
+                            _real = True
+                            break
+                        if len(_acc) >= len(_k):
+                            break
+                    if _real:
+                        break
+            if _real:
+                _kept.append(_k)
+        hits = _kept
+    # J1109（rj1108 batch-02）：第五层「行内分隔符拼接幻影」守卫——
+    # normalize_for_key 的 strip_separators 会把「某号3-4层」（层数区间，
+    # 地址主体已脱敏后的保留形态）拼成「某号34层」，泛化纯数字键
+    # 「34」（ADDRESS，假名「滨江」）在拼接串上命中而产物原文并无连续
+    # 34（本轮实证：folded @1283 命中、raw 全角/半角/中文数字全零命中、
+    # 唯一来源是「3-4」删「-」）。纯数字键在 raw 的半角归一（不去分隔
+    # 符）中无连续出现者剔除——真残留的纯数字键在原文中必连续（门牌
+    # 「34号」原文即连续 34），拼接幻影的 raw 是「3-4」形态。非数字键
+    # 不适用（英文连字符拼接属正常形态，另行评估）。
+    if raw is not None and hits:
+        # J1118：预判短路——无 len≤4 纯数字键时跳过 translate 与过滤
+        # （J1110 基线 53.3ms 水平，J1109/J1117 守卫零开销）。
+        if any(k.isdigit() and len(k) <= 4 for k in hits):
+            from ..textnorm import _HALFWIDTH_TABLE
+            _raw_hw = raw.translate(_HALFWIDTH_TABLE)
+            hits = [k for k in hits
+                    if not (k.isdigit() and len(k) <= 4 and k not in _raw_hw)]
+    # J1117（rj1116 batch-06）：第六层「序号标注」守卫——纯数字超短键
+    # （len≤2）的命中落在「(N)」/「【N】」条目编号形态（前邻左括号、
+    # 后邻右括号）时不计：编号是列表序号非日期/身份（本轮实证：新闻
+    # 列表「联合政府 (19)」的序号 19 被 DATE 键「19」（跨文件日期片段
+    # 误召建键）命中，报「高置信残留：日期×1」；序号在源与产物中均
+    # 原样保留，属设计行为）。真残留的短数字键右邻不会是右括号
+    # （「编号19，」类右邻标点照计）。
+    if raw is not None and hits:
+        # J1118：预判短路——无 len≤2 纯数字键时跳过序号形态检查。
+        if any(k.isdigit() and len(k) <= 2 for k in hits):
+            _kept2 = []
+            for _k in hits:
+                if _k.isdigit() and len(_k) <= 2:
+                    _bad = False
+                    _start = 0
+                    while True:
+                        _p = folded.find(_k, _start)
+                        if _p < 0:
+                            break
+                        _l = folded[_p - 1] if _p > 0 else ""
+                        _r = (folded[_p + len(_k)]
+                              if _p + len(_k) < len(folded) else "")
+                        if _l in "([【" and _r in ")]】":
+                            _bad = True
+                            break
+                        _start = _p + 1
+                    if _bad:
+                        continue
+                _kept2.append(_k)
+            hits = _kept2
     return hits
 
 
@@ -633,26 +874,51 @@ def audit_output(dst: str, kind: str, mapping, cfg,
             "产物未抽取到文本层（可能已光栅化），自检无法判定")
 
     folded = normalize_for_key(text)
-    hits = find_residual_keys(folded, ctx)
+    hits = find_residual_keys(folded, ctx, text)
     if not hits:
         return AuditResult("pass", 0, "未发现已替换原文残留")
 
-    # 假名同在 = 该文件确实发生过该实体的替换，短键复现更可能是结构词
-    # 保留 / 归一化拼接 / 同址另一处写法；长键或假名不在则优先当真残留。
-    # r98：同一 key 可能对应多个假名，只要**任一**假名出现就算「同在」，
-    # 不再因单值字典覆盖而误升级为醒目告警。
     # r498：碰撞键降级——命中的原文键若同时是 DATE/AMOUNT 类型产出的
     # 假名，产物里的这串文本是「别人的假名」，不是「自己的原文残留」。
     # 长键守卫同样让位（日期/金额原文键可能很长，如「2023年8月15日10时」）。
-    high = [key for key in hits
-            if key not in ctx.collision_keys
-            and (len(key) >= _HIGH_CONFIDENCE_KEY_LEN
-                 or not any(pseudo in folded
-                            for pseudo in ctx.pseudos.get(key, ())))]
+    # r969（J-0350）：移除旧「短键且假名在场即降 suspect」——伪名在场
+    # 不等于覆盖（同键多出现场景部分明文泄漏被遮蔽：rj962 batch-04
+    # 标题行残留因别处假名在场逃过审计）。覆盖判定已由
+    # find_residual_keys 的逐字符联合覆盖（r585/r969）完成，能走到
+    # 这里的键必有未被伪名覆盖的明文出现，一律按残留处理
+    # （真残留宁可误报不可放过）。
+    high = [key for key in hits if key not in ctx.collision_keys]
+    low = [key for key in hits if key in ctx.collision_keys]
+
+    # J-0361：判定依据摘要——只回类型名与判定路径计数，原文键绝不进
+    # 报告/日志/映射表。同键多类型时按类型分别计数（会略超 hits，
+    # 属正常口径：一个键可由多类型声明）。
+    # J1039：类型名转中文标签（铁律②全中文输出）——未来贯通报告时
+    # 无需再改；映射缺失时回退英文类型名，不丢判定信息。
+    from ..config import ENTITY_LABELS
+
+    def _basis_summary(group: list, path: str) -> str:
+        if not group:
+            return ""
+        counts: dict[str, int] = {}
+        for key in group:
+            types = ctx.key_types.get(key) or frozenset({""})
+            for etype in sorted(types):
+                label = ENTITY_LABELS.get(etype, etype or "未标注")
+                counts[label] = counts.get(label, 0) + 1
+        detail = "；".join("%s×%d" % (t, n)
+                          for t, n in sorted(counts.items()))
+        return "%s：%s" % (path, detail)
+
+    parts = [_basis_summary(high, "高置信残留"),
+             _basis_summary(low, "碰撞键降级")]
+    basis = "；".join(p for p in parts if p)
     if high:
         # 只回数量与固定文案：原文片段绝不进入报告 / 日志 / 映射表。
         return AuditResult("residual", len(high),
-                           f"疑似残留 {len(high)} 处（仅计数，不记录原文）")
+                           f"疑似残留 {len(high)} 处（仅计数，不记录原文）",
+                           basis=basis)
     return AuditResult(
         "suspect", len(hits),
-        f"低置信疑似 {len(hits)} 处（短键 / 结构词可能误报，仅计数）")
+        f"低置信疑似 {len(hits)} 处（短键 / 结构词可能误报，仅计数）",
+        basis=basis)

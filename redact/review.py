@@ -103,6 +103,16 @@ def load_review_pairs(map_path: str, password: str = "") -> List[ReviewPair]:
     return pairs
 
 
+def load_pending_entries(map_path: str, password: str = "") -> list:
+    """载入 .map 的灰区待确认登记（Z-0232）。
+
+    旧版映射表无 pending 字段 -> 空列表（兼容）。条目为
+    {"type", "original", "conf", "source", "status"} 字典。
+    """
+    store = MappingStore.load(map_path, password)
+    return store.pending_list()
+
+
 def build_patched_store(store: MappingStore,
                         pairs: List[ReviewPair],
                         manual_entries: Optional[List[ManualEntry]] = None

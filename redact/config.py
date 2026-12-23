@@ -523,6 +523,17 @@ class RedactConfig:
     # 必须低于 low_conf_threshold；两线之间 = 「保留但标记复核」。
     drop_line: float = 0.5
 
+    # Z-0232（2026-12-23）：低置信灰区待确认流（基石借鉴项，用户拍板落地）。
+    # 置信标定见 redact/confidence.py：候选按校准置信度三区——
+    #   >= pending_high 自动生效；[pending_low, pending_high) 灰区按
+    #   pending_triage 处理；< pending_low 直接丢弃。
+    # off = 全链路零行为变化（digest/blind3 逐位不变，默认）；
+    # flag = 灰区照常替换但在映射表登记待复核（复核页待确认组展示）；
+    # hold = 灰区不替换，进复核页待确认组，人工采纳后经 r104 补录管道重跑生效。
+    pending_triage: str = "off"
+    pending_low: float = 0.60
+    pending_high: float = 0.75
+
     # r273：重叠候选「裁剪后保留」开关。
     # 旧仲裁遇重叠整条丢弃落败候选；r89 只对「地址完全包含机构名」打了补丁，
     # 跨类型部分重叠仍会整段漏脱敏（under-mask）。开启后落败候选先从胜者
@@ -741,11 +752,25 @@ def load_config(path: str | None = None) -> RedactConfig:
         from .regex_guard import has_nested_repeat
         if has_nested_repeat(_pattern):
             continue
+        # J1042（借鉴 Presidio PatternRecognizer.context）：可选 context
+        # 词表——命中处前 context_window 字符内须出现其中一词才生效。
+        # 子串口径（Presidio substring 模式默认），零依赖、降误伤；
+        # 缺省空列表=零行为变化（老规则照常全量补漏）。
+        _context = _item.get("context") or []
+        if not isinstance(_context, list):
+            _context = []
+        _context = [w for w in _context if isinstance(w, str) and w][:32]
+        _window = _item.get("context_window", 40)
+        if not isinstance(_window, int) or isinstance(_window, bool) \
+                or not 1 <= _window <= 512:
+            _window = 40
         _valid_pats.append({
             "name": _name.strip(),
             "pattern": _pattern,
             "enabled": _item.get("enabled", True)
             if isinstance(_item.get("enabled", True), bool) else True,
+            "context": _context,
+            "context_window": _window,
         })
     cfg.custom_patterns = _valid_pats
     return cfg

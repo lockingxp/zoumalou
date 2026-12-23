@@ -19,7 +19,7 @@ NER 主要用于兜住「无结构的中文人名、合作社名、村镇地址�
 from __future__ import annotations
 
 import os
-import re
+from . import rx as re  # J995（J-0359）：正则超时防护代理（regex 引擎+60s timeout）
 import threading
 import warnings
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -113,11 +113,47 @@ class DictionaryNER:
         return res
 
     # ---- 机构
+    def _xl_org_ends(self, folded: str) -> set:
+        """J965（J-0347）：去换行视图上「整串 _post_org 拒绝」的跨行匹配终点集。
+
+        仅收救济句式/裸泛称家族（整串不是机构，行首碎片必为伪键）；
+        整串被 docword/部委/公开机构等内容守卫拒绝时行首碎片可能是合法
+        机构尾段，不让位（与 rules.py ORG 主路径同口径）。
+        """
+        from .rules import _post_org
+        from .textnorm import strip_separators
+        chars, pos = [], []
+        for i, ch in enumerate(folded):
+            if ch in "\r\n":
+                continue
+            chars.append(ch)
+            pos.append(i)
+        norm = "".join(chars)
+        ends = set()
+        for m in self._org_re.finditer(norm):
+            s0, e0 = m.span()
+            s, e = pos[s0], pos[e0 - 1] + 1
+            if "\n" not in folded[s:e]:
+                continue
+            if _post_org(strip_separators(folded[s:e])) is None:
+                ends.add(e)
+        return ends
+
     def _orgs(self, folded: str) -> List[Tuple[str, int, int, float]]:
         from .rules import _apply_post, _post_org
         import re as _re
         res = []
+        # J965（J-0347）：跨行孤 fragment 守卫（与 rules.py ORG 主路径同
+        # 口径）——「并依⏎法申请人民法院」的行首「法申请人民法院」是跨行
+        # 整串的后缀碎片，独立注册会产出 0.70 伪机构键污染映射表。惰性建
+        # 去换行视图：非行首命中零额外开销。
+        _xl_ends = None
         for m in self._org_re.finditer(folded):
+            if m.start() > 0 and folded[m.start() - 1] == "\n":
+                if _xl_ends is None and "\n" in folded:
+                    _xl_ends = self._xl_org_ends(folded)
+                if _xl_ends and m.end() in _xl_ends:
+                    continue
             r = _apply_post(m.group(0), m, _post_org, 4)
             if r is None:
                 continue
@@ -161,6 +197,57 @@ class DictionaryNER:
 # NER 分层扫描时，被规则命中区间两侧保留的缓冲字数（lookback buffer）。
 # 借鉴工程实践：分块/分段处理时，实体可能被切在边界上，留缓冲可避免漏识。
 _SEG_LOOKBACK = 32
+
+
+def _drop_digit_addresses(spans: List[Tuple[str, int, int]],
+                          folded: str) -> List[Tuple[str, int, int]]:
+    """r953 审计：丢弃纯数字 ADDRESS 候选。
+
+    tagger 偶发把裸数字（「违法所得420元」的 420）标成 address，假名走
+    地名池产出「违法所得滨海城元」类错型替换。中文地址不可能全是数字——
+    规则路 _addr_re 需行政/街巷后缀天然无此问题，此处只挡 tagger 路。
+    """
+    return [
+        (t, s, e) for t, s, e in spans
+        if not (t == "ADDRESS" and folded[s:e].isdigit())
+    ]
+
+
+# J-0386：tagger 退化短 span 的类型级最小长度（其余类型不设限——
+# PERSON/ADDRESS 短实体合法，宁漏勿错）。
+_DEGENERATE_MIN_LEN = {"SECRET": 4}
+
+
+def _drop_degenerate_spans(spans: List[Tuple[str, int, int]],
+                           folded: str) -> List[Tuple[str, int, int]]:
+    """J-0386：丢弃 tagger 退化短 span（max_recall 噪声主因）。
+
+    max_recall 激活后 tagger 对短 token 产出 2-3 字 SECRET/EMAIL 退化
+    span（score 1.0，如 secret=Zx9→'Zx9'），短键入映射表后跨文件碰撞
+    产生批量伪残留（rj1081 噪声 97%→92%、rj1082 82~84%，≤2 字键 0→8）。
+    按类型加最小形态守卫：EMAIL 须含 @、URL 须含 . 或 ://、SECRET ≥4 字；
+    DATE 丢弃纯数字 ≤3 字（J1123，rj1122 幻影残留根因）；其余类型不设限。
+    规则路不受影响（规则自身带格式校验）。
+    """
+    out: List[Tuple[str, int, int]] = []
+    for t, s, e in spans:
+        text = folded[s:e]
+        if t == "EMAIL" and "@" not in text:
+            continue
+        if t == "URL" and "." not in text and "://" not in text:
+            continue
+        if len(text) < _DEGENERATE_MIN_LEN.get(t, 0):
+            continue
+        # J1123（rj1122 残留 11 例）：tagger 偶发把裸 2-3 位数字（「11」/
+        # 「19」/「948」）标成 DATE，建键后经共享映射波及批内其他文件——
+        # 数量「11 个证券账户」、时间「15:38」、CSS「z-index: 11」、
+        # 法名「1933年《证券法》」、假名内部片段均被审计误报为残留，
+        # 而引擎不脱敏这些非日期形态是正确行为。RE_DATE 规则族全要求
+        # 4 位年份，纯数字 ≤3 位不构成任何合法日期形态，tagger 路一律丢弃。
+        if t == "DATE" and len(text) <= 3 and text.isdigit():
+            continue
+        out.append((t, s, e))
+    return out
 
 
 def _segments_outside(total: int,
@@ -458,6 +545,44 @@ def last_auto_info() -> dict:
     return dict(_LAST_AUTO_INFO)
 
 
+def _tagger_snapshot_dir() -> Optional[str]:
+    """定位 zh-pii-tagger-35m 模型快照目录；未找到返回 None。
+
+    J1017（J-0369）从 ZhPiiTagger.__init__ 抽出：GUI 档位可用性探测
+    （max_recall_available）与推理构造共用同一套布局解析，防两处分叉。
+    """
+    base = os.path.join(os.path.dirname(__file__), "..", "assets")
+    local = os.path.join(base, "ner_zh_pii")
+    if os.path.isfile(os.path.join(local, "model.int8.onnx")):
+        return local
+    snaps = os.path.join(
+        base, "ner_zh_pii_hf", "models--ickma2311--zh-pii-tagger-35m",
+        "snapshots")
+    if os.path.isdir(snaps):
+        for d in os.listdir(snaps):
+            full = os.path.join(snaps, d)
+            if os.path.isdir(full) and os.path.isfile(
+                    os.path.join(full, "model.int8.onnx")):
+                return full
+    return None
+
+
+def max_recall_available() -> bool:
+    """max_recall 档的 tagger 后端是否真可用（J-0369：GUI 档位如实标注）。
+
+    轻量探测（模型文件存在性 + onnxruntime/tokenizers 可导入），不构造
+    推理会话；探测失败按 False 呈现（运行期 get_ner 仍有降级告警兜底）。
+    """
+    if _tagger_snapshot_dir() is None:
+        return False
+    try:
+        import onnxruntime as ort  # noqa: F401
+        from tokenizers import Tokenizer  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def get_ner(mode: str = "auto", logger=None, model_dir: Optional[str] = None):
     """按模式返回 NER 实例（r332 重构后两级后端 + r150 新增 ONNX）。
 
@@ -590,23 +715,16 @@ class ZhPiiTagger:
         from tokenizers import Tokenizer
 
         if model_dir is None:
-            # 优先查桌面版布局（assets/ner_zh_pii/ 直接放模型文件）
-            _local = os.path.join(
-                os.path.dirname(__file__), "..", "assets", "ner_zh_pii",
-            )
-            if os.path.isfile(os.path.join(_local, "model.int8.onnx")):
-                model_dir = _local
-            else:
-                # 源码开发版布局（ner_zh_pii_hf/.../snapshots/）
-                model_dir = os.path.join(
-                    os.path.dirname(__file__), "..", "assets", "ner_zh_pii_hf",
-                    "models--ickma2311--zh-pii-tagger-35m", "snapshots",
-                )
+            # 优先查桌面版布局（assets/ner_zh_pii/ 直接放模型文件），
+            # 否则源码开发版布局（ner_zh_pii_hf/.../snapshots/）——
+            # J1017（J-0369）：布局解析抽到 _tagger_snapshot_dir 共用。
+            model_dir = _tagger_snapshot_dir()
         # 找 snapshot 目录（开发版）或直接用 model_dir（桌面版）
         snap = None
-        if os.path.isfile(os.path.join(model_dir, "model.int8.onnx")):
+        if model_dir and os.path.isfile(
+                os.path.join(model_dir, "model.int8.onnx")):
             snap = model_dir  # 桌面版：model_dir 直接是模型目录
-        else:
+        elif model_dir and os.path.isdir(model_dir):
             for d in os.listdir(os.path.join(model_dir)):
                 full = os.path.join(model_dir, d)
                 if os.path.isdir(full) and os.path.isfile(
@@ -721,5 +839,12 @@ class ZhPiiTagger:
                 (t, s, e) for t, s, e in spans
                 if not any(s < ee and e > ss for ss, ee in exclude)
             ]
+
+        # r953 审计：tagger 偶发把裸数字（「违法所得420元」的 420）标成
+        # address，假名走地名池产出「违法所得滨海城元」类错型替换——
+        # 中文地址不可能全是数字，纯数字 ADDRESS 一律丢弃（规则路
+        # _addr_re 需行政/街巷后缀，天然无此问题）。
+        spans = _drop_digit_addresses(spans, folded)
+        spans = _drop_degenerate_spans(spans, folded)
 
         return [(t, s, e, 1.0) for t, s, e in spans]
