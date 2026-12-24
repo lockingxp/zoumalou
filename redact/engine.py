@@ -987,6 +987,15 @@ class RedactionEngine:
             if hit.type in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
                     and is_public_figure(hit.text):
                 continue
+            # J1143（J-0401）：PERSON 低分候选反例守卫（maskit zh_names
+            # 反例词表同型）——反例词整词/前缀、药名词素、英文称呼连写形
+            # 任何分数都拒；跨界二元组仅低分（<0.70）生效。标签路
+            # （0.92/0.95）语境证据强，不适用本守卫（score ≥0.90 跳过）。
+            if hit.type == "PERSON" and hit.score < 0.90 \
+                    and rules.person_not_name_reject(
+                        hit.text, folded.folded, hit.start, hit.end,
+                        low_score=hit.score < 0.70):
+                continue
             out.append(Candidate(hit.type, hit.start, hit.end, hit.score,
                                  "rule", getattr(hit, "category", "")))
         # r732（大功能·网络资料2 英文小说人名）：raw 文本英文称谓+人名通道。
@@ -1031,6 +1040,14 @@ class RedactionEngine:
                 _txt = folded.folded[_fs:_fe]
                 if not _txt or not _txt.isascii() or not _txt.replace(".", "").replace(" ", "").isalpha():
                     continue
+                # J1143（J-0401）：英文称呼连写形守卫（MsGao/Ms.Lin/
+                # CustomerZhao 类，bare 路直连 out 不经 match_rules 汇入点）。
+                # 判据用 **raw 匹配文本**：折叠已删拉丁空格，「Dr. Hao」折叠
+                # 后与连写误伤形「Dr.Hao」同形——带空格的规范称谓形不拒。
+                if rules.person_not_name_reject(
+                        _m.group(0), folded.raw, _m.start(), _m.end(),
+                        low_score=True):
+                    continue
                 rule_hits.append(rules.RuleHit("PERSON", _fs, _fe, _txt, 0.58))
                 out.append(Candidate("PERSON", _fs, _fe, 0.58, "rule"))
             # r945：名表裸命中路（Kevin/Vivian/Lily 单名 + 中英混合 Tony 王）。
@@ -1059,6 +1076,12 @@ class RedactionEngine:
                             _m.start("first"), _m.end("first"))
                         _txt = folded.folded[_fs:_fe]
                 if any(h.start < _fe and h.end > _fs for h in rule_hits):
+                    continue
+                # J1143（J-0401）：名表裸命中路同款英文称呼守卫（raw 判据，
+                # 理由同 bare 路——折叠删空格后规范称谓形会被误杀）。
+                if rules.person_not_name_reject(
+                        _m.group(0), folded.raw, _m.start(), _m.end(),
+                        low_score=True):
                     continue
                 rule_hits.append(rules.RuleHit("PERSON", _fs, _fe, _txt, 0.62))
                 out.append(Candidate("PERSON", _fs, _fe, 0.62, "rule"))
@@ -1180,6 +1203,13 @@ class RedactionEngine:
                         # r955 注释警示过误杀 tagger 召回（王建国/李卫生实测）。
                         if len(text) == 3 and text[1:] in rules._ORG_COMMON_WORD_BLOCK:
                             continue
+                    # J1143（J-0401）：NER PERSON 反例守卫——反例词表
+                    # （卫健委）/药名词素（古霉素）/英文称呼连写形任何
+                    # 分数都拒；跨界二元组由上方 r955 守卫承担（不重复）。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and rules.person_not_name_reject(
+                                text, folded.folded, s, e, low_score=False):
+                        continue
                     # r957 审计 P1：国家/地区英文专名——「HttpClient When
                     # China Pays」的 China 单独成 ORG（tagger 标 ORG 过
                     # hygiene）；国家名非机构，与 _ORG_EN_STOP 同口径。
@@ -1454,13 +1484,22 @@ class RedactionEngine:
                 if w and (plain == w or plain.startswith(w)):
                     return False
         # 过短的数字串不脱敏（避免把"2026年"里的年份、序号误伤）
-        if entity_type in ("PHONE", "BANK_CARD", "ACCOUNT", "OFFICER_ID", "ID_CARD", "USCC"):
+        if entity_type in ("PHONE", "BANK_CARD", "ACCOUNT", "OFFICER_ID",
+                           "ID_CARD", "USCC", "DRIVER_LICENSE"):
             # r113：中文数字（一三八…）计位——纯人名/白名单路径不受影响
             digits = re.sub(r"\D", "", cn_digits_to_arabic(plain))
             # 身份证纯数字，位数不足即拒；统一社会信用代码含字母，须按总长判断
             if entity_type == "ID_CARD" and len(digits) < 15:
                 return False
             if entity_type == "USCC" and len(plain) < 18:
+                return False
+            # J1151（J-0408）：NER 数字串过切分守卫——「CIF160060美元」
+            # 尾部「60」被 max_recall NER 标 driver_license（1.0）建键，
+            # 批内 24 个含「60」文件撞键误标残留（rj1147 实证）。驾驶
+            # 证号 12-18 位，规则路 RE_DRIVER_LICENSE 本就要求 12-15 位
+            # +上下文；此处按同族位数门下限（≥8 位数字）拦 NER 碎片，
+            # 真证号不受影响。
+            if entity_type == "DRIVER_LICENSE" and len(digits) < 8:
                 return False
             if entity_type == "PHONE" and len(digits) < 7:
                 return False

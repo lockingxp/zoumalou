@@ -124,6 +124,7 @@ from .rules_person_scan import (  # noqa: E402,F401
     _NICK_TITLE,
     _RESPONSIBLE_TITLE,
     _RESPONSIBLE_VALUE_DENY,
+    PERSON_NOT_NAMES,
     RE_JUDICIAL_NAME_CTX,
     RE_NICKNAME,
     RE_NICK_PAREN,
@@ -131,6 +132,7 @@ from .rules_person_scan import (  # noqa: E402,F401
     RE_RESPONSIBLE_CTX,
     match_officer,
     match_person,
+    person_not_name_reject,
 )
 
 
@@ -383,6 +385,11 @@ _PERSON_CUT_MORPHEMES = frozenset({
     # 被前缀噪声拒绝后，「商中国」被人名路跨界命中（「进口商」尾字「商」
     # 作姓起跳）——「进口商」词素相交即丢弃。
     "进口商",
+    # J1143（J-0401）：blind3 误伤实测——「等托管行」切出「管行」、「严禁
+    # 外传」切出「严禁外」、「报文延迟」切出「文延迟」、「工程师上门」切
+    # 出「师上」、「周转天数」切出「周转天」。词素相交即丢弃（真名不含
+    # 这四个词素组合，与既有 r006 口径一致）。
+    "托管", "严禁", "报文", "上门", "周转",
 })
 
 _PERSON_CUT_MORPH_RE = re.compile(
