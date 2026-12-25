@@ -185,11 +185,13 @@ def _role_anchored_name_ok(name: str, relax: bool = False) -> bool:
 
 
 def _scan_role_anchored(folded: str, masked: str,
-                        exclude, protected) -> List[RuleHit]:
+                        cover_e: bytearray, cover_p: bytearray) -> List[RuleHit]:
     """角色词锚定 / X诉 锚定的人名补召回（r005 P1）。
 
     folded 与 masked 等长（停用词掩码为等长占位符），锚点在 folded 上匹配、
     候选在 masked 上复核未被掩码，位置两相通用。
+    J1159（J-0402）：exclude/protected 参数改为字节覆盖图（调用方
+    _scan_persons 一次构建），热路相交判断走 C 级 find。
     """
     hits: List[RuleHit] = []
     # r012：字段锚与证件号锚走 relax（字段语义保证人名）；X诉锚维持严格。
@@ -233,9 +235,9 @@ def _scan_role_anchored(folded: str, masked: str,
                 if seg[:2] in _HF_DICT_WORDS \
                         and seg[:2] not in _HF_NAME_OK_WORDS:
                     continue
-                if _overlaps_any(a, b, protected):
+                if cover_p.find(_ONE, a, b) != -1:
                     continue
-                if exclude is not None and _overlaps_any(a, b, exclude):
+                if cover_e.find(_ONE, a, b) != -1:
                     continue
                 hits.append(RuleHit("PERSON", a, b, seg, 0.56))
                 break  # 该锚点取最长合理解即止
@@ -249,9 +251,9 @@ def _scan_role_anchored(folded: str, masked: str,
                 continue
             if masked[a:b] != h.text:
                 continue
-            if _overlaps_any(a, b, protected):
+            if cover_p.find(_ONE, a, b) != -1:
                 continue
-            if exclude is not None and _overlaps_any(a, b, exclude):
+            if cover_e.find(_ONE, a, b) != -1:
                 continue
             hits.append(RuleHit("PERSON", a, b, h.text, 0.56))
     return hits
@@ -364,6 +366,26 @@ def _scan_foreign_place_names_en(masked: str):
             i += 1
 
 
+_ONE = b"\x01"
+
+
+def _ranges_cover(ranges, n: int) -> bytearray:
+    """J1159（J-0402）：区间集 → 字节覆盖图（J1135 字节覆盖图同型）。
+
+    位置 [rs, re) 标 1；查询 [s, e) 内含 1 即相交。与 _overlaps_any 的
+    半开区间「相邻不算相交」语义逐位等价（re_==s 不标 s、rs==e 不在
+    [s,e) 内）；空区间自然不标位。构建 O(n+总区间长)，查询为 C 级
+    bytes.find（只扫候选 2-4 字节），替代 Python 级 bisect 调用
+    （r330 的 _PreparedRanges 每查询 ~1.6μs，1.3MB 级文本 48.7 万次
+    占规则层 27%——cProfile 实测）。
+    """
+    cover = bytearray(n)
+    for rs, re_ in ranges:
+        if rs < re_:
+            cover[rs:re_] = _ONE * (re_ - rs)
+    return cover
+
+
 def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
                  blacklist=()) -> List[RuleHit]:
     """
@@ -383,8 +405,14 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     masked = _mask_stopwords(folded)
     # r330：区间集一次预处理，_overlaps_any 每次查询从 O(m) 降到 O(log m)。
     # prepare_ranges 与旧线性实现经 10000 组随机差分验证完全等价。
-    protected = prepare_ranges(_book_title_ranges(folded))
-    exclude = prepare_ranges(exclude)
+    # J1159（J-0402）：热路查询再降一级——字节覆盖图（J1135 同型），
+    # 每次相交判断从 Python 级 bisect 降到 C 级 bytes.find。区间在扫描期
+    # 静态，覆盖图一次构建全程有效；_PreparedRanges 仍供 _anchor_base
+    # 等非热路复用。
+    protected_raw = _book_title_ranges(folded)
+    exclude_raw = list(exclude) if exclude is not None else []
+    cover_p = _ranges_cover(protected_raw, len(folded))
+    cover_e = _ranges_cover(exclude_raw, len(folded))
     n = len(masked)
     # J-0366 提速：热路径守卫词表提升为局部变量（原每候选 2 次
     # _common_words_active() 函数调用 + 3 次模块级全局查找）。
@@ -397,9 +425,9 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     for s, e, seg in _scan_dot_names(masked):
         if PLACEHOLDER in seg:
             continue
-        if _overlaps_any(s, e, protected):
+        if cover_p.find(_ONE, s, e) != -1:
             continue
-        if exclude is not None and _overlaps_any(s, e, exclude):
+        if cover_e.find(_ONE, s, e) != -1:
             continue
         # r016（r016 审计 P2）：®/™ 商标语境的含「·」串不是人名——
         # 农药/化肥复配名「福杉®氟环·多菌灵」的成分名段被 · 路 当
@@ -423,9 +451,9 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     for s, e, seg in _scan_foreign_names(masked):
         if PLACEHOLDER in seg:
             continue
-        if _overlaps_any(s, e, protected):
+        if cover_p.find(_ONE, s, e) != -1:
             continue
-        if exclude is not None and _overlaps_any(s, e, exclude):
+        if cover_e.find(_ONE, s, e) != -1:
             continue
         # r150：右边界守卫——下 2 字成常用词则跳过（「丘吉尔文献」里
         # 「文献」是复合名词续接段，非人名右边界）。
@@ -439,9 +467,9 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     for s, e, seg in _scan_foreign_places(masked):
         if PLACEHOLDER in seg:
             continue
-        if _overlaps_any(s, e, protected):
+        if cover_p.find(_ONE, s, e) != -1:
             continue
-        if exclude is not None and _overlaps_any(s, e, exclude):
+        if cover_e.find(_ONE, s, e) != -1:
             continue
         # r150：右边界守卫——下 2 字成常用词则跳过（「沙特进口」里
         # 「进口」是动词续接段，非地名右边界）。
@@ -461,9 +489,9 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     for s, e, seg in _scan_foreign_person_names_en(masked):
         if PLACEHOLDER in seg:
             continue
-        if _overlaps_any(s, e, protected):
+        if cover_p.find(_ONE, s, e) != -1:
             continue
-        if exclude is not None and _overlaps_any(s, e, exclude):
+        if cover_e.find(_ONE, s, e) != -1:
             continue
         hits.append(RuleHit("PERSON", s, e, seg, 0.60))
         en_person_covered.update(range(s, e))
@@ -477,9 +505,9 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     for s, e, seg in _scan_foreign_place_names_en(masked):
         if PLACEHOLDER in seg:
             continue
-        if _overlaps_any(s, e, protected):
+        if cover_p.find(_ONE, s, e) != -1:
             continue
-        if exclude is not None and _overlaps_any(s, e, exclude):
+        if cover_e.find(_ONE, s, e) != -1:
             continue
         hits.append(RuleHit("ORG", s, e, seg, 0.50))
         en_place_covered.update(range(s, e))
@@ -556,9 +584,9 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
             # （r107 e2e 实测：黑名单李四被 PERSON 组合召回挤掉致 CUSTOM 少计）。
             if name in blacklist:
                 continue
-            if _overlaps_any(i, i + length, protected):
+            if cover_p.find(_ONE, i, i + length) != -1:
                 continue
-            if exclude is not None and _overlaps_any(i, i + length, exclude):
+            if cover_e.find(_ONE, i, i + length) != -1:
                 continue
             # 右跨界守卫：候选末字与紧随其后的字构成常用词（「李娜达成和解」里
             # 的「达成」、「货车沿建设路」里的「建设」），说明右边界切在词内——
@@ -598,7 +626,7 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     # （锚定命中通常几十个），语义与「每次重建当前快照」逐位等价。
     _anchor_base = prepare_ranges([(x.start, x.end) for x in hits])
     _anchor_extra: List[Tuple[int, int]] = []
-    for h in _scan_role_anchored(folded, masked, exclude, protected):
+    for h in _scan_role_anchored(folded, masked, cover_e, cover_p):
         if _overlaps_any(h.start, h.end, _anchor_base):
             continue
         if any(not (h.end <= s or h.start >= e) for s, e in _anchor_extra):

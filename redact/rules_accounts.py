@@ -26,6 +26,7 @@ from .rules_patterns import (
     RE_DB_URL,
     RE_HOST,
     RE_ID_NO_LABELED,
+    RE_ID_NO_UNLABELED,
     RE_IM_HANDLE,
     RE_IM_HANDLE_AFTER,
     RE_SECRET_KV,
@@ -78,6 +79,9 @@ def match_social_idno_host(folded: str, enabled, has_alnum: bool,
                 continue
             s, e = m.span("val") if m.group("val") else m.span("val2")
             add("ID_NO", _Span(val, s, e), 0.75)
+        # J1166（J-0415）：无标签编号族窄形态（HT-合同号 / E+5 员工号）
+        for m in RE_ID_NO_UNLABELED.finditer(folded):
+            add("ID_NO", _Span(m.group(), m.start(), m.end()), 0.75)
 
     # --- 内网主机名 HOST（r946 J-0332 借鉴项 5，源 Veil）：内网 TLD 与
     #     角色主机名。分数 0.70：URL（0.85）覆盖的 host 让位由 URL 承接。

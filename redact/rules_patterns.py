@@ -558,6 +558,17 @@ RE_ID_NO_LABELED = re.compile(
     r"|" + _RE_ID_NO_EN + r"[:#]?\s*"
     r"(?P<val2>[A-Za-z0-9][A-Za-z0-9\-_.]{2,19})(?![A-Za-z0-9])"
 )
+# J1166（J-0415）：无标签编号族窄形态——blind3 ID_NO 24/68 泄漏中
+# 10 条属这两类（HT-YYYY-NNNN 合同号 4 条、E+5 数字员工号 6 条）。
+# 严边界 (?<![A-Za-z0-9-]) / (?![A-Za-z0-9-]) 双向防吞长串：
+# 真实语料 400 份文本抽样 0 命中（对照：裸 [A-Z]{2}-YYYY-NNNN 会误伤
+# 「SL-1390-3000-GS」设备型号与「TZ-2026-046」公开项目编号，故不采用）。
+RE_ID_NO_UNLABELED = re.compile(
+    r"(?<![A-Za-z0-9\-])HT-\d{4}-\d{3,5}(?![A-Za-z0-9\-])"
+    # r731 折叠删拉丁空格，「E20418 P5」黏成「E20418P5」，故员工号右界
+    # 只排数字与连字符（防 E20418-6 / E204186），允许后续大写字母列。
+    r"|(?<![A-Za-z0-9\-])E\d{5}(?![0-9\-])"
+)
 # --- r946（J-0332 借鉴项 5，源：Veil detect.py HOST 五条收敛为两条）内网主机名 ---
 # ①内网 TLD：xxx.internal / xxx.corp / xxx.local 等（blind3 HOST 漏 54/55
 #   的主力形态：legal-oa.hongde.local、pay-admin.int.r... 类）；
@@ -1507,6 +1518,7 @@ __all__ = [
     "RE_DOC_NO_BARE",
     "RE_SOCIAL",
     "RE_ID_NO_LABELED",
+    "RE_ID_NO_UNLABELED",
     "RE_HOST",
     "_PAREN_CLOSE",
     "_PAREN_OPEN",
