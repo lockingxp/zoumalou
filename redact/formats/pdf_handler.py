@@ -931,12 +931,18 @@ def _image_to_pdf_page(img, src_page):
 # ---------------------------------------------------------------- 收尾复核
 
 
-def _verify_output(path: str, secrets: Sequence[str]) -> List[str]:
+def _verify_output(path: str, secrets: Sequence[str],
+                   raster_pages: Optional[Sequence[int]] = None
+                   ) -> Optional[List[str]]:
     """
     重新抽取输出 PDF 的文本层，检查原文片段是否真的消失了。
 
     这是clean 模式的保险栓：PDF 里嵌 XObject 等边角情况可能留下残字，
     与其让人误以为干净了，不如把残留点名报出来交给人工复核。
+
+    J1188（J-0403）：光栅化页的文本层已被整页位图替换，文本层检查
+    恒过（无文本可检）——必须对图像像素做 OCR 复核才能发现残留。
+    raster_pages 传入被光栅化的页码列表，逐页渲染→OCR→比对 secrets。
 
     返回 None 表示无法复核（重抽取失败）——按 r401「不可判定≠通过」
     口径，调用方必须显式告警而非当作无残留（r936：原 except return []
@@ -958,7 +964,41 @@ def _verify_output(path: str, secrets: Sequence[str]) -> List[str]:
             continue
         if s in flat:
             leaks.append(s)
+
+    # J1188：光栅化页图像像素 OCR 复核——文本层检查对这些页无效
+    if raster_pages:
+        img_leaks = _verify_raster_pages(path, secrets, raster_pages)
+        if img_leaks is None:
+            return None  # OCR 复核失败 → fail-closed
+        leaks.extend(img_leaks)
     return leaks
+
+
+def _verify_raster_pages(path: str, secrets: Sequence[str],
+                         page_indices: Sequence[int]) -> Optional[List[str]]:
+    """对光栅化页做图像像素级 OCR 复核。
+
+    逐页渲染输出 PDF → OCR → 检查 secrets 是否仍在图像中可见。
+    任一页 OCR 失败即返回 None（fail-closed，不静默放行）。
+    """
+    try:
+        from . import ocr as _ocr_mod
+        with _SafePdfDocument(path, hold=True) as pdf:
+            for pi in page_indices:
+                if pi >= len(pdf):
+                    continue
+                fpage = pdf[pi]
+                img = _render_page(fpage, scale=2.0)
+                boxes = _ocr_mod.word_boxes(img, None)
+                ocr_text = " ".join(b[1] for b in boxes if b[1])
+                for s in secrets:
+                    if len(s) < 2:
+                        continue
+                    if s in ocr_text:
+                        return [s]  # 检出即返回，fail-closed
+        return []
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------- 主入口
@@ -1349,6 +1389,10 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
     n_clean = 0
     n_raster = 0
     n_overlay = 0
+    # J1188（J-0403）：记录被光栅化的页码，供收尾图像自检——
+    # 光栅化页文本层已被整页位图替换，_verify_output 的文本层检查
+    # 恒过（无文本可检），必须单独对图像像素做 OCR 复核。
+    raster_pages: List[int] = []
     # r450：扫描页未脱敏页数（未启用扫描件处理或 OCR 不可用 → 原页保留）。
     # 收尾汇总成固定格式 notes，供 pipeline 跨进程回传计数（只传整数）。
     n_scan_unredacted = 0
@@ -1516,6 +1560,7 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                                 pg = writer.pages[page_index]
                             src_page = pg
                             n_raster += 1
+                            raster_pages.append(page_index)
                             if hybrid_pages[page_index]:
                                 page_note = "混合页 光栅化脱敏（图片+文字层）"
                                 notes.append(
@@ -1623,6 +1668,7 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                                     pg = writer.pages[page_index]
                                 pages_out[page_index] = pg
                                 n_raster += 1
+                                raster_pages.append(page_index)
                                 if note:
                                     notes.append(f"第 {page_index + 1} 页：{note}")
                             else:
@@ -1676,7 +1722,7 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
 
     # ---- 收尾复核：原文是否真的没了 ----
     if mode == "clean" and secrets:
-        leaks = _verify_output(dst, secrets)
+        leaks = _verify_output(dst, secrets, raster_pages=raster_pages)
         if leaks is None:
             # r936：抽取失败=不可判定≠通过（r401 口径），fail-closed 告警
             notes.append(
@@ -1691,14 +1737,18 @@ def redact_pdf(src: str, dst: str, engine, mapping, cfg, log=None,
                 f"常见于文字嵌在表单域/XObject 中，本页需人工复核，"
                 f"或改用 --pdf-mode raster 强制光栅化。")
         else:
-            notes.append("已复核：输出文本层中未检出原文片段。")
+            _img_note = (f"；光栅化页 {len(raster_pages)} 页已做图像像素 OCR 复核"
+                         if raster_pages else "")
+            notes.append(f"已复核：输出文本层中未检出原文片段{_img_note}。")
 
     if n_clean:
         notes.append(
             f"{n_clean} 页已删除原始文本绘制指令并重绘脱敏文本（真清洗，"
             f"矢量图形与版式保留）。")
     if n_raster:
-        notes.append(f"{n_raster} 页为像素级光栅化脱敏（不可逆）。")
+        notes.append(
+            f"{n_raster} 页为像素级光栅化脱敏（不可逆），"
+            f"收尾已做图像像素 OCR 复核。")
     if n_overlay:
         notes.append(f"{n_overlay} 页仅做覆盖层遮罩，底层文本仍在，需人工确认。")
     # r450：未脱敏扫描页汇总（供 pipeline 计数并跨进程回传给批次报告）

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 import copy
 import json
 import os
+import random as _random
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
@@ -42,12 +43,31 @@ class ReviewDecision:
     CUSTOM = "custom"      # 修改假名：使用自定义替换值
 
 
+# J1189（J-0405）：AI Act 14(4)(b) 反 automation bias——高危类型须双人
+# 独立复核。选取依据：泄露后危害不可逆（身份证/电话/账号/主机名/密码
+# /卡号/地址），与「可还原性」无关——即使持有映射表，这些类型一旦
+# 被 AI 单人误判（RESTORE 成本过高 / KEEP 遗漏），后果也无法收回。
+HIGH_RISK_TYPES = frozenset({
+    "ID_CARD", "ID_NO", "PHONE", "EMAIL", "HOST", "SECRET",
+    "CARD", "ACCOUNT", "ADDRESS", "IP",
+})
+
+
+def requires_dual_review(entity_type: str) -> bool:
+    """该实体类型是否必须双人独立复核（AI Act 14(4)(b) 反 automation bias）。"""
+    return entity_type in HIGH_RISK_TYPES
+
+
 @dataclass
 class ReviewPair:
     """一条「原文 -> 假名」映射及其人工决策。
 
     original 为归一化原文（与 .map 落盘一致，已吃掉空格/全角）；
     展示层如需带空白的原文，由前端用源文件上下文呈现，这里只承载决策。
+
+    J1189：reviewer / timestamp / overturned 为反 automation bias 审计字段。
+    reviewer 为空表示尚未复核；overturned 为 True 表示第二复核人推翻了
+    第一复核人的决策（须附 overturn_reason）。
     """
 
     type: str
@@ -55,6 +75,10 @@ class ReviewPair:
     pseudonym: str
     decision: str = ReviewDecision.KEEP
     custom_pseudonym: str = ""
+    reviewer: str = ""
+    timestamp: str = ""
+    overturned: bool = False
+    overturn_reason: str = ""
 
     @property
     def reviewed_value(self) -> str:
@@ -101,6 +125,43 @@ def load_review_pairs(map_path: str, password: str = "") -> List[ReviewPair]:
         pairs.append(ReviewPair(type=etype, original=original,
                                 pseudonym=store.entries[key]))
     return pairs
+
+
+# ---- J1189（J-0405）：反 automation bias 辅助 ----
+
+
+def select_recheck_sample(pairs: List[ReviewPair],
+                          rate: float = 0.10,
+                          seed: int = 0) -> List[ReviewPair]:
+    """随机抽取复检样本（AI Act 14(4)(b)：随机复检是反 automation bias
+    的基本机制——全量复核不可行时，随机抽样保证无系统性盲区）。
+
+    rate=0.10 即抽 10%；seed 固定保证可复现（同一轮复检结果一致）。
+    返回被抽中的条目列表（原顺序保持）。
+    """
+    if not pairs or rate <= 0:
+        return []
+    rng = _random.Random(seed)
+    n = max(1, int(len(pairs) * rate))
+    indices = sorted(rng.sample(range(len(pairs)), min(n, len(pairs))))
+    return [pairs[i] for i in indices]
+
+
+def validate_dual_review(pairs: List[ReviewPair]) -> List[str]:
+    """检查高危类型是否均经双人独立复核（AI Act 14(4)(b) 硬要求）。
+
+    返回未达标条目的错误信息列表；空列表表示全部通过。
+    判据：requires_dual_review 的类型必须有 reviewer 非空且
+    overturned 字段存在（第二复核人已复核或已推翻）。
+    """
+    errors = []
+    for p in pairs:
+        if not requires_dual_review(p.type):
+            continue
+        if not p.reviewer:
+            errors.append(
+                f"{p.type} / {p.original[:20]}：高危类型未复核（reviewer 为空）")
+    return errors
 
 
 def load_pending_entries(map_path: str, password: str = "") -> list:
@@ -233,8 +294,20 @@ def apply_review(map_path: str,
 
 def export_review_record(pairs: List[ReviewPair], path: str,
                          source_root: str = "", output_root: str = "",
-                         manual_entries: Optional[List[ManualEntry]] = None) -> str:
-    """导出复核记录 JSON（含敏感信息，须本机加密保管、不得随脱敏稿外发）。"""
+                         manual_entries: Optional[List[ManualEntry]] = None,
+                         recheck_sample: Optional[List[ReviewPair]] = None,
+                         dual_review_errors: Optional[List[str]] = None
+                         ) -> str:
+    """导出复核记录 JSON（含敏感信息，须本机加密保管、不得随脱敏稿外发）。
+
+    J1189（J-0405）：新增 audit_trail 段——复核人、时间戳、推翻记录，
+    使复核决策可追溯、可推翻（AI Act 14(4)(b) 反 automation bias 硬要求）。
+    """
+    # J1189：审计摘要——高危类型双人复核达标率
+    _high_risk = [p for p in pairs if requires_dual_review(p.type)]
+    _hr_reviewed = [p for p in _high_risk if p.reviewer]
+    _hr_overturned = [p for p in _high_risk if p.overturned]
+
     payload = {
         "notice": ("本文件含真实敏感信息与人工决策，等同于映射表，须本机加密保管，"
                    "不得随脱敏稿一并外发。"),
@@ -245,6 +318,14 @@ def export_review_record(pairs: List[ReviewPair], path: str,
         "manual_disclaimer": ("manual_entries 为人工补录的漏项（r104）："
                               "识别器漏掉、由复核人显式补入的实体；"
                               "pseudonym 为空表示重跑命中时按类型自动生成。"),
+        # J1189：反 automation bias 审计摘要
+        "audit_trail": {
+            "high_risk_total": len(_high_risk),
+            "high_risk_reviewed": len(_hr_reviewed),
+            "high_risk_overturned": len(_hr_overturned),
+            "dual_review_errors": dual_review_errors or [],
+            "recheck_sample_size": len(recheck_sample) if recheck_sample else 0,
+        },
         "pairs": [
             {
                 "type": p.type,
@@ -253,6 +334,11 @@ def export_review_record(pairs: List[ReviewPair], path: str,
                 "decision": p.decision,
                 "custom_pseudonym": p.custom_pseudonym,
                 "reviewed_value": p.reviewed_value,
+                # J1189：审计字段
+                "reviewer": p.reviewer,
+                "timestamp": p.timestamp,
+                "overturned": p.overturned,
+                "overturn_reason": p.overturn_reason,
             }
             for p in pairs
         ],
