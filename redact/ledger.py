@@ -145,6 +145,52 @@ def build_record(report, cfg, inputs: Sequence[str], version: str = "") -> dict:
     }
 
 
+def build_provenance_record(
+    spans: Sequence,
+    cfg,
+    version: str = "",
+    batch_id: str = "",
+) -> dict:
+    """J-0406：per-event 溯源记录（ACM CSUR 溯源三分类：rule/confidence/strategy）。
+
+    与 build_record 的区别：build_record 只记批处理级计数，本函数逐事件记录
+    「哪个规则/来源以什么置信度命中了什么实体类型」，回答「为什么这么脱敏」。
+    仍遵守红线：只记 type/source/score/strategy 元数据，**不记原文、假名、
+    命中条目内容**。score 量化为桶（high ≥0.8 / mid ≥0.5 / low <0.5），避免
+    浮点精度泄露原文长度等间接信息。
+    """
+    from .engine_arbitrate import Span
+    events = []
+    for s in spans:
+        if not isinstance(s, Span):
+            continue
+        score = float(getattr(s, "score", 0.0) or 0.0)
+        bucket = "high" if score >= 0.8 else ("mid" if score >= 0.5 else "low")
+        events.append({
+            "type": str(getattr(s, "type", "") or ""),
+            "source": str(getattr(s, "source", "") or ""),
+            "score_bucket": bucket,
+        })
+    # 按 (type, source, score_bucket) 聚合计数，避免逐事件条目数膨胀
+    agg: Dict[str, Dict[str, Dict[str, int]]] = {}
+    for e in events:
+        t = e["type"]
+        sr = e["source"]
+        sb = e["score_bucket"]
+        agg.setdefault(t, {}).setdefault(sr, {}).setdefault(sb, 0)
+        agg[t][sr][sb] += 1
+    return {
+        "schema": "zoumalou.provenance.v1",
+        "time": datetime.datetime.now().isoformat(timespec="seconds"),
+        "version": version or TOOL_VERSION,
+        "batch_id": batch_id or uuid.uuid4().hex,
+        "strategy": str(getattr(cfg, "strategy", "") or ""),
+        "enabled_types": sorted(list(getattr(cfg, "enabled", []) or [])),
+        "events_by_type": agg,
+        "event_count": len(events),
+    }
+
+
 def _canonical(record: dict) -> str:
     return json.dumps(record, ensure_ascii=False, sort_keys=True,
                       separators=(",", ":"))
