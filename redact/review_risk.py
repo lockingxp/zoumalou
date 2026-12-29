@@ -104,3 +104,74 @@ def auto_approve(
     approved_ids = {id(p) for p in approved}
     pending = [p for p in pairs if id(p) not in approved_ids]
     return approved, pending
+
+
+# —— J-0405：反 automation bias 机制（AI Act 14(4)(b) 硬要求）——
+
+# 随机复检抽样率：自动批准的条目中抽一定比例交还人工复核，
+# 防止「自动批准」演变为「永不复核」的系统性偏差。
+RANDOM_RECHECK_RATE = 0.10
+
+# 高风险条目双人独立复核阈值：风险 ≥ 此值的条目须第二复核人确认。
+DUAL_REVIEW_RISK_THRESHOLD = 0.85
+
+
+def random_recheck(
+    approved: List[ReviewPair],
+    rate: float = RANDOM_RECHECK_RATE,
+    seed: int = 0,
+) -> Tuple[List[ReviewPair], List[ReviewPair]]:
+    """从已自动批准的条目中随机抽样交还人工复核。
+
+    返回 (recheck, kept)：recheck 须人工复核，kept 维持自动批准。
+    用固定 seed 保证同批复核顺序可复现（stable sort 同口径）。
+    """
+    import random
+    rng = random.Random(seed)
+    recheck, kept = [], []
+    for p in approved:
+        if rng.random() < rate:
+            recheck.append(p)
+        else:
+            kept.append(p)
+    return recheck, kept
+
+
+def needs_dual_review(pair: ReviewPair) -> bool:
+    """高风险条目须双人独立复核（AI Act 14(4)(b) 硬要求）。"""
+    return span_risk(pair) >= DUAL_REVIEW_RISK_THRESHOLD
+
+
+def split_dual_review(
+    pairs: List[ReviewPair],
+) -> Tuple[List[ReviewPair], List[ReviewPair]]:
+    """把高风险条目拆出，交第二复核人独立确认。
+
+    返回 (dual, single)：dual 须双人复核，single 可单人处理。
+    """
+    dual = [p for p in pairs if needs_dual_review(p)]
+    dual_ids = {id(p) for p in dual}
+    single = [p for p in pairs if id(p) not in dual_ids]
+    return dual, single
+
+
+def record_overturn(
+    original_decision: ReviewDecision,
+    overturned_decision: ReviewDecision,
+    reviewer: str,
+    reason: str = "",
+) -> dict:
+    """构造一条可推翻留痕（J-0405，ACM CSUR 溯源三分类）。
+
+    记录「谁在什么时间推翻了什么决策、依据是什么」，使复核过程
+    可审计、可追溯。不含原文，只记决策类型与理由摘要。
+    """
+    import datetime
+    return {
+        "schema": "zoumalou.overturn.v1",
+        "time": datetime.datetime.now().isoformat(timespec="seconds"),
+        "reviewer": str(reviewer or ""),
+        "original": str(original_decision),
+        "overturned": str(overturned_decision),
+        "reason": str(reason or ""),
+    }
