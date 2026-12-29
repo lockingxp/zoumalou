@@ -166,6 +166,14 @@ AT_HANDLE_TLD_SUFFIXES = (".com", ".cn", ".net", ".org", ".io", ".co", ".gov",
                           ".edu", ".info", ".biz", ".dev", ".app", ".me",
                           ".tv", ".cc", ".xyz", ".top", ".vip", ".club")
 
+# J-0416：括号小写 handle（(lwchen)/(zhangw)）——blind3 ACCOUNT 11/46
+# 泄漏中 9 条属此形态。严边界：首字母小写、仅含小写/数字/连字符/下划线，
+# 排除 (arxiv)/(pypdf) 等技术术语（它们含大写或全小写常见词）。
+# 禁裸括号规则——只在 engine 侧与 PERSON 命中邻接时才最终收治。
+RE_ACCT_HANDLE_PAREN = re.compile(
+    r"\(([a-z][a-z0-9_\-]{1,20})\)"
+)
+
 # DB 连接串（postgres://app_rw:Qx7!mR2p@10.8.3.41:5432/orders）：
 # user 走 ACCOUNT、password 走 SECRET（两条 GT 分开计）。RE_URL 只认
 # http/www，与本模式无重叠。
@@ -574,13 +582,16 @@ RE_ID_NO_UNLABELED = re.compile(
 #   的主力形态：legal-oa.hongde.local、pay-admin.int.r... 类）；
 # ②角色主机名：前缀-角色-编号（oa-app01 / mysql-db02）。
 # 分数 0.70 让位 URL（0.85，URL 里的 host 由整段 URL 承接）。
+# J1187：补充 -int/-fin 缩写后缀（zhiyuan-int.com / zhongtai-fin.com）与
+#   无 TLD 短名（pay-gateway-int），blind3 HOST 漏 8/55 实证。
 RE_HOST = re.compile(
     r"[a-z0-9][a-z0-9\-]{1,30}(?:\.[a-z0-9\-]+){0,6}"
     r"\.(?:internal|corp|intra|local|lan|priv|svc\.cluster\.local)(?![A-Za-z0-9_\-])"
     r"|(?:[a-z0-9\-]{1,30}\.){1,6}(?:int|intra|internal|corp|priv|private)\.[a-z0-9\-]+\.[a-z]{2,}(?![A-Za-z0-9_\-])"
-    r"|(?:[a-z0-9\-]{1,30}\.){1,6}[a-z0-9]+-(?:inner|internal|intra|corp|office)\.[a-z]{2,}(?![A-Za-z0-9_\-])"
+    r"|(?:[a-z0-9\-]{1,30}\.){1,6}[a-z0-9]+-(?:inner|internal|intra|corp|office|int|fin)\.[a-z]{2,}(?![A-Za-z0-9_\-])"
     r"|(?<![A-Za-z0-9_.\-])[a-z]{2,10}(?:-[a-z0-9]{1,10}){0,3}"
     r"-(?:app|db|web|api|srv|svc|node|cache|redis|mq|kafka|es|gw|lb|vm|nas|fs|bastion|jump|proxy|mysql|pg)-?\d{1,3}(?![A-Za-z0-9_\-])"
+    r"|(?<![A-Za-z0-9_.\-])[a-z]{2,15}(?:-[a-z0-9]{1,12}){0,4}-(?:int|fin)(?![A-Za-z0-9_\-])"
 )
 
 # --- r488 产品名/证号（默认关，用户 2026-11-27 令） ---
@@ -1443,6 +1454,7 @@ __all__ = [
     "RE_IM_HANDLE",
     "RE_IM_HANDLE_AFTER",
     "RE_AT_HANDLE",
+    "RE_ACCT_HANDLE_PAREN",
     "AT_HANDLE_TLD_SUFFIXES",
     "RE_DB_URL",
     "RE_SECRET_TOKEN",
