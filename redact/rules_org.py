@@ -13,6 +13,7 @@ enabled/hits 四个环境变量；下沉为 match_org 内嵌闭包后由签名�
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from . import rx as re  # J995：正则超时防护代理（与门面同源）
 from typing import List
 from .public_figures import is_public_org
@@ -54,6 +55,22 @@ from .dictionary import (
     ORG_INDUSTRY_BRAND_CHARS,
     ORG_INDUSTRY_PREFIX_BLOCK,
 )
+
+# J1243（J-0446）：括注简称角色标签补充停用词（_org_guard_words 已含
+# 当事人/申请人/原告/被告/第三人/代理人等核心法律角色，此处补齐其余）。
+_ORG_ABBR_ROLE_EXTRA = frozenset((
+    "委托人", "法定代表人", "负责人", "证人", "鉴定人", "辩护人", "公诉人",
+    "上诉人", "被上诉人", "申请执行人", "被执行人", "再审申请人", "异议人",
+    "债权人", "债务人", "保证人", "抵押人", "质权人", "出质人", "买受人",
+    "出卖人", "承租人", "出租人", "借款人", "贷款人", "收货人", "发货人",
+    "投保人", "被保险人", "受益人", "当事人名称", "相关方", "各方",
+))
+
+
+@lru_cache(maxsize=1)
+def _org_abbr_guard() -> frozenset:
+    """括注简称守卫=_org_guard_words()∪角色补充表，进程级缓存零重建。"""
+    return _org_guard_words() | _ORG_ABBR_ROLE_EXTRA
 
 
 # ---------------------------------------------------------------- J962：部委名后缀守卫
@@ -310,11 +327,18 @@ def match_org(folded: str, enabled, has_org_suf: bool, legal_protected,
             _emit_org(m)
         # J955：简称括注（（下称恒泰））——简称裸名按 ORG 高分登记；
         # 与既有 ORG 命中重叠时让位（全称已覆盖时简称区间已在内）。
+        # J1243（J-0446）：角色标签守卫——「（以下简称当事人）」等法律角色词
+        # 不是机构简称，误建 ORG 键会污染跨文档共享映射表致产物残留审计失败；
+        # _org_guard_words() 带缓存，逐文档零重建开销。
+        _abbr_guard = _org_abbr_guard()
         for m in RE_ORG_ABBR.finditer(folded):
             _s, _e = m.start(1), m.end(1)
+            _abbr = m.group(1)
+            if _abbr in _abbr_guard:
+                continue
             if any(h.start < _e and h.end > _s for h in hits):
                 continue
-            hits.append(RuleHit("ORG", _s, _e, m.group(1), 0.75))
+            hits.append(RuleHit("ORG", _s, _e, _abbr, 0.75))
         # J955 记档：表格键值路（公司 华腾）已删——blind3 实测 +8 误伤
         # 只换 -2 泄漏（键+SEP+值的裸值与表格上下文动词/碎片同形，
         # 「公司 发布」类误抓），收益误伤比不成立；中文裸简称留 J-0339

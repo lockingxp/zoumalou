@@ -125,6 +125,11 @@ _RE_EN_NICK_ANCHOR = re.compile(
 _RE_EN_AKA_ALIAS = re.compile(
     r"(?<![A-Za-z])(?:aka|knownas)([A-Z][A-Za-z-]{1,15})"
 )
+# J1247（J-0447）：全名括注内引号短昵称——「Xu Tianyi (Tianyi, 'Ty', Slack @ty.xu)」。
+# folded 保留引号与逗号，须在括号内已有同文人名命中之后出现，防孤立大写词误召。
+_RE_EN_QUOTED_NICK = re.compile(
+    r"[（(][^）)]{0,24}['\"]([A-Z][A-Za-z-]{1,10})['\"]\s*[,，]"
+)
 # J1239（J-0445）：中文会话语境拼音/英文用户名强锚——「由 qiangzi 在…压测」
 # 「zhangyi 先加条临时 WAF 规则」。folded 拉丁空格已删，须前后ASCII边界独立、
 # 一侧为中文动词/介词强锚；技术词/通用词入停用表挡「job/svc/nginx/token」类。
@@ -612,6 +617,19 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
             if any(h.start < e and h.end > s for h in hits):
                 continue  # 既有候选覆盖，不重复登记
             hits.append(RuleHit("PERSON", s, e, handle, 0.68))
+        # J1247（J-0447）：全名括注内引号短昵称——「(Tianyi,'Ty',Slack @ty.xu)」。
+        # 须括号内已有同文 PERSON 命中作共指锚；ORG/ADDRESS 让位、既有候选重叠让位。
+        for m in _RE_EN_QUOTED_NICK.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if not any(h.type == "PERSON" and m.start() < h.start < s
+                       for h in hits):
+                continue  # 无同文人名共指锚，拒
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, folded[s:e], 0.70))
         # 括号全名联动：老李（李国栋）——括号内全名按高分登记
         # （昵称+全名互证，强于人名形态主路径的先验）。
         for m in RE_NICK_PAREN.finditer(folded):

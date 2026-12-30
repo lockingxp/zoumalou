@@ -2096,7 +2096,13 @@ class RedactionEngine:
                 if ms > 0 and raw[ms - 1] in ".@:/+-_":
                     continue
                 if me < len(raw) and raw[me] in ".@:/+-_":
-                    continue
+                    # J1247（J-0447）：句尾标点放行（「per Liu.」），
+                    # URL/邮箱/路径邻接（.com、@host、/path）仍拒。
+                    ch = raw[me]
+                    tail_ok = (ch in ",;)]" or (ch in ".:" and (
+                        me + 1 >= len(raw) or raw[me + 1].isspace())))
+                    if not tail_ok:
+                        continue
                 fs, fe = folded.from_raw_span(ms, me)
                 if fe <= fs or cover.find(1, fs, fe) != -1:
                     continue
@@ -2780,13 +2786,16 @@ class RedactionEngine:
         if not hasattr(self, "_alias_re"):
             self._alias_re = re.compile(
                 r"以下简称[\s\x00]*[「『\"']?([一-鿿]{2,12})[」』\"']?")
+        # J1243（J-0446）：法律角色标签守卫（与 rules_org.RE_ORG_ABBR 同口径）
+        from .rules_org import _org_abbr_guard
+        _abbr_guard = _org_abbr_guard()
         covered = [(s.f_start, s.f_end) for s in spans]
         for m in self._alias_re.finditer(folded.folded):
             s, e = m.start(1), m.end(1)
             if any(not (e <= cs or s >= ce) for cs, ce in covered):
                 continue
             plain = m.group(1)
-            if not plain or plain in _ORG_FRAG_BLOCK:
+            if not plain or plain in _ORG_FRAG_BLOCK or plain in _abbr_guard:
                 continue
             value = self._resolve_value("ORG", plain, mapping)
             raw_s, raw_e = folded.to_raw_span(s, e)
