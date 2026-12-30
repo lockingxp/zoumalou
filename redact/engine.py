@@ -619,6 +619,19 @@ class RedactionEngine:
                                                         exclude_strong=exclude_strong):
                     if not cfg.is_enabled(etype):
                         continue
+                    # R1119：NER 边界吞标点守卫——tagger/jieba 偶发把闭合标点
+                    # 并入 ORG/ADDRESS 起点（「（以下简称“公司”）下属子公司」
+                    # 被标成「）下属子公司」），等长替换会吞掉右括号破坏版式。
+                    # 裁剪首尾成对标点后同步 s/e/text，再走既有守卫；真实体内容不变。
+                    _ns, _ne = s, e
+                    while _ns < _ne and folded.folded[_ns] in "）)】]〉》」』（(【[〈《「『":
+                        _ns += 1
+                    while _ne > _ns and folded.folded[_ne - 1] in "）)】]〉》」』（(【[〈《「『":
+                        _ne -= 1
+                    if _ns != s or _ne != e:
+                        s, e = _ns, _ne
+                        if s >= e:
+                            continue
                     text = folded.folded[s:e]
                     # threshold 阶段（双阈值，借鉴 pii.engineer）：
                     # 低于丢弃线的候选直接不要——噪声连 review 桶都不值得进。
