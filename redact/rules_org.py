@@ -72,6 +72,11 @@ def _org_abbr_guard() -> frozenset:
     """括注简称守卫=_org_guard_words()∪角色补充表，进程级缓存零重建。"""
     return _org_guard_words() | _ORG_ABBR_ROLE_EXTRA
 
+# J1251（J-0448）：ex-前缀英文机构简称——「(ex-Orbitek)」；folded 保留连字符
+_RE_EX_ORG = re.compile(
+    r"(?<![A-Za-z])ex-([A-Z][A-Za-z0-9&.]{2,20})(?![A-Za-z0-9])"
+)
+
 
 # ---------------------------------------------------------------- J962：部委名后缀守卫
 # J962（J-0346，噪声 rj961 实证）：完整部委名不作 lazy 左伸锚。
@@ -476,3 +481,17 @@ def match_org(folded: str, enabled, has_org_suf: bool, legal_protected,
             if any(h.start < _e and h.end > _s for h in hits):
                 continue
             hits.append(RuleHit("ORG", _s, _e, _name, 0.55))
+
+    # J1251（J-0448）：ex-前缀英文机构简称——「Michael Zhou (ex-Orbitek)」。
+    # 纯英文文档无中文机构后缀，须置于 has_org_suf 总门控外（同 J1209 口径）；
+    # 角色/守卫表与既有命中重叠双重让位，防误抓角色词或已有全称。
+    if "ORG" in enabled:
+        _ex_guard = _org_abbr_guard()
+        for m in _RE_EX_ORG.finditer(folded):
+            _s, _e = m.start(1), m.end(1)
+            _brand = m.group(1)
+            if _brand in _ex_guard or _brand.lower() in _ex_guard:
+                continue
+            if any(h.start < _e and h.end > _s for h in hits):
+                continue
+            hits.append(RuleHit("ORG", _s, _e, _brand, 0.72))

@@ -179,3 +179,18 @@ def match_accounts_secrets(folded: str, enabled, has_digit: bool,
             _u, _p = m.group(2), m.group(3)
             add("ACCOUNT", _Span(_u, m.start(2), m.end(2)), 0.90)
             add("SECRET", _Span(_p, m.start(3), m.end(3)), 0.95)
+        # J1251（J-0448）：表格行「设备型号 + 账号 + IP」锚定账号——
+        # 「ThinkPad T14 shaowb 10.20.3.45」。folded 删拉丁空格故连写；
+        # 设备型号与 IPv4 两侧强结构锚，避免裸小写词误召。盲测 1 GT/0 FP。
+        if "ACCOUNT" in enabled:
+            _acct_stop = frozenset(("admin", "root", "user", "guest", "test",
+                                    "login", "password", "system", "service"))
+            for m in re.finditer(
+                    r"(?:ThinkPad|MacBook|Laptop)[A-Z]?\d+[A-Za-z0-9]*?"
+                    r"([a-z][a-z0-9_]{2,15}?)"
+                    r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}",
+                    folded):
+                _v = m.group(1)
+                if _v in _acct_stop:
+                    continue
+                add("ACCOUNT", _Span(_v, m.start(1), m.end(1)), 0.85)

@@ -130,6 +130,19 @@ _RE_EN_AKA_ALIAS = re.compile(
 _RE_EN_QUOTED_NICK = re.compile(
     r"[（(][^）)]{0,24}['\"]([A-Z][A-Za-z-]{1,10})['\"]\s*[,，]"
 )
+# J1259（J-0450 收敛）：参会名单锚 2~3 位大写人名缩写——
+# 「Present: Wang Xiaoling, Mr. Okafor, DJ, Kevin」；通用缩写停用表守卫。
+# 注：职务/动词锚（send to ZHW）与 r953 显式产品守卫「缩写名不接」冲突，
+# 按不擅改产品决策纪律不落地；宽口径缩写历史 1 GT/9 FP 亦否决。
+_RE_ATTENDEE_INITIALS = re.compile(
+    r"(?:Present|Attendees?):[^\n]{0,120}?,([A-Z]{2,3})(?=[,.])"
+)
+_EN_ANCHOR_INITIALS_STOP = frozenset((
+    "MRN", "DRG", "ID", "HR", "IT", "R2", "SLA", "API", "KPI", "CEO", "CFO",
+    "COO", "CTO", "VP", "PM", "QA", "PR", "HRBP", "OR", "ER", "ICU", "CCU",
+    "OB", "RN", "LTD", "INC", "LLC", "GMBH", "USA", "UK", "CN", "EU", "OK",
+    "HI", "AH", "OH", "YO", "AY", "THE", "AND", "FOR", "NOT", "ALL", "ONE",
+))
 # J1239（J-0445）：中文会话语境拼音/英文用户名强锚——「由 qiangzi 在…压测」
 # 「zhangyi 先加条临时 WAF 规则」。folded 拉丁空格已删，须前后ASCII边界独立、
 # 一侧为中文动词/介词强锚；技术词/通用词入停用表挡「job/svc/nginx/token」类。
@@ -630,6 +643,20 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
             if any(h.start < e and h.end > s for h in hits):
                 continue
             hits.append(RuleHit("PERSON", s, e, folded[s:e], 0.70))
+        # J1259（J-0450 收敛）：参会名单锚 2~3 位大写缩写（预检 1 GT/0 FP）。
+        # 职务/动词锚与 r953「缩写名不接」产品守卫冲突，不落地。
+        # ORG/ADDRESS 让位、既有候选重叠让位。
+        for m in _RE_ATTENDEE_INITIALS.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _ini = folded[s:e]
+            if _ini in _EN_ANCHOR_INITIALS_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _ini, 0.68))
         # 括号全名联动：老李（李国栋）——括号内全名按高分登记
         # （昵称+全名互证，强于人名形态主路径的先验）。
         for m in RE_NICK_PAREN.finditer(folded):

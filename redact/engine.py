@@ -185,6 +185,12 @@ def _anchor_account_handle(cands: List[Candidate],
 #   · 机构类别词（局/所/站/中心/单位/公司/合作社…）
 # 保留结构词后，假名仍“像地址、像机构”（某某省某某市某某公司），
 # 内容字逐字替换为「某」，长度严格 1:1，版式不跳。
+# J1255（J-0449）：已知 ASCII ORG 键域名形态的右界 TLD 白名单
+# （「Sina.cn」——不跟在 .@:/+- 之后，点号后须为常见顶级域名且词界结束）。
+_RE_ORG_DOMAIN_TLD = re.compile(
+    r"\.(?:cn|com|net|org|gov|edu|io|co)(?![A-Za-z0-9])", re.IGNORECASE)
+
+
 class RedactionEngine:
     """统筹规则与 NER，产出最终脱敏区间。"""
 
@@ -2157,7 +2163,11 @@ class RedactionEngine:
                 if ms > 0 and raw[ms - 1] in ".@:/+-":
                     continue
                 if me < len(raw) and raw[me] in ".@:/+-":
-                    continue
+                    # J1255（J-0449）：已知 ASCII ORG 键的域名形态「Sina.cn」——
+                    # 右界点号后接顶级域名时放行，左界仍拒 .@:/+-（URL/邮箱
+                    # 整串已由 URL/EMAIL span 覆盖，不因此放行域名内部碎片）。
+                    if raw[me] != "." or not _RE_ORG_DOMAIN_TLD.match(raw[me:]):
+                        continue
                 fs, fe = folded.from_raw_span(ms, me)
                 if fe <= fs:
                     continue
