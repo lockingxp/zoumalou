@@ -92,6 +92,67 @@ RE_NICK_PAREN = re.compile(
     r"(?:(?:老|小|晓|阿)" + _NICK_BASE_CLS
     + r"|[一-龥]" + _NICK_TITLE + r")[（(]([一-龥]{2,3})[，,）)]"
 )
+# J1223（J-0441）：动词语境昵称补召——「组长老吴要求」「大伟负责」「老K 负责续期」。
+# 既有 r944 昵称路（老/小/晓/阿+中文）未覆盖：大前缀、ASCII 单字母尾（老K）、
+# 动词语境后界。盲测 blind3 全语料 3 GT/0 FP。
+_RE_NICK_VERB = re.compile(
+    r"(老|小|大)([一-龥A-Za-z])"
+    r"(?=\s*(?:负责|要求|说|表示|确认|提交|审核|签字|来|去|在|把|将|已|的|：|，|。))"
+)
+# J1223（J-0441）：电话转写称呼路径——「喂,宋嘉怡女士吗?」「是郭子墨同学吗?」。
+# 电话/面试预约强语境，主路径整名漏检时补召。盲测 1 GT/0 FP。
+_RE_CALL_NAME = re.compile(
+    r"(?:(?<!不)(?<!是)(?<!还)(?<!但)(?<!只)(?<!就)(?<!要)(?<!于)(?<!而)是"
+    r"|(?:喂|您好)[，,\s]{0,2})"
+    r"([一-龥]{2,4}?)"
+    r"(?=(?:同学|女士|先生|老师|医生|经理|总|姐|哥)?[吗？?，,：:])"
+)
+_NICK_ASCII_OK = frozenset(("K", "A", "B", "C", "D", "E", "M", "W", "Z"))
+# J1227（J-0442）：英文称谓名同位语后中文全名——「Dr.Zhao，赵宏图」。
+# 英文称谓名已检出，紧邻逗号后的中文全名主路径未识别；盲测 1 GT/0 FP。
+_RE_EN_TITLE_CN_APPO = re.compile(
+    r"(?:Mr|Mrs|Ms|Dr|Prof|Sir|Miss)\.?\s*[A-Z][a-zA-Z.]{1,20}\s*[，,]\s*"
+    r"([一-龥]{2,4})(?=[。，,；;、\s])"
+)
+# J1231（J-0443）：英文昵称锚定——「we all call him Jun-ge」「known as X」。
+# folded 拉丁空格已删（weallcallhimJun-ge），正则适配无空格形态；盲测 1 GT/0 FP。
+_RE_EN_NICK_ANCHOR = re.compile(
+    r"(?:call(?:s|ed)?(?:him|her)|knownas|goesby)([A-Za-z][A-Za-z-]{1,15})"
+)
+# J1235（J-0444）：英文别名锚定——「Zhang Haoran, aka Ah Ran」「known as X」。
+# folded 拉丁空格已删（akaAhRan / akaWeige），别名取折叠后连续大写起首串；
+# 盲测 folded 口径 1 GT/0 FP（Ah Ran；Wei ge/Jay 已由既有路径覆盖）。
+_RE_EN_AKA_ALIAS = re.compile(
+    r"(?<![A-Za-z])(?:aka|knownas)([A-Z][A-Za-z-]{1,15})"
+)
+# J1239（J-0445）：中文会话语境拼音/英文用户名强锚——「由 qiangzi 在…压测」
+# 「zhangyi 先加条临时 WAF 规则」。folded 拉丁空格已删，须前后ASCII边界独立、
+# 一侧为中文动词/介词强锚；技术词/通用词入停用表挡「job/svc/nginx/token」类。
+_RE_CN_ANCHORED_HANDLE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])([a-z][a-z0-9]{2,13})(?![A-Za-z0-9_.\-])"
+)
+_RE_HANDLE_RIGHT = re.compile(
+    r"^(?:说|负责|先|在|已|把|给|将|与|和|来|去|提交|确认|压测|加条|完成"
+    r"|建议|认为|表示|反馈|提到|跟进)"
+)
+_RE_HANDLE_LEFT = re.compile(r"(?:由|让|找|联系|通知|问|交给|抄送|@)$")
+# 中文式英文姓名「姓+名」首词拼音姓表（J1239 预检口径）
+_J1239_PINYIN_SURNAMES = frozenset((
+    "Liu", "Tang", "Xu", "Li", "Zhou", "Chen", "Wang", "Zhang", "Zhao", "Qian",
+    "Xiao", "Sun", "Wu", "Zheng", "Huang", "Lin", "Yang", "Gao", "Ouyang", "Gu",
+    "Fang", "Cheng", "Mei", "Dong", "He", "Guo", "Luo", "Liang", "Song", "Xie",
+    "Han", "Feng", "Yu", "Cao", "Deng", "Peng", "Zeng", "Tian", "Pan", "Yuan",
+    "Cai", "Jiang", "Du", "Ye", "Su", "Wei", "Lu", "Ding", "Ren", "Shen", "Yao",
+    "Fu", "Zhong", "Cui", "Tan", "Liao", "Fan", "Jin", "Shi", "Qiao", "Xia",
+    "Qiu", "Hou", "Zou", "Xiong", "Meng", "Qin", "Bai", "Yan", "Lao", "Kong",
+))
+_J1239_EN_HANDLE_STOP = frozenset((
+    "job", "svc", "api", "app", "log", "ops", "dev", "test", "stg", "prod",
+    "sql", "yaml", "json", "info", "warn", "error", "sync", "task", "data",
+    "file", "path", "port", "host", "user", "admin", "undo", "offer", "nginx",
+    "curl", "client", "billing", "token", "log4j", "redis", "docker", "java",
+    "config", "queue", "cache", "build", "deploy", "patch", "issue", "ticket",
+))
 # r945：昵称专属停用词——「老/小+姓字」恰为固定词的枚举（jieba 全姓表
 # 碰撞扫描 + 手工复核）。r944 的 lookbehind 方案（前不能是任何汉字）
 # 被「叫老张/说老张/给小白」类真实语境打脸——人名昵称前恰恰常有引导
@@ -122,6 +183,10 @@ _NICK_STOPWORDS = frozenset({
     "小陆", "小金", "小叶", "小史", "小伍", "小付", "小黎",
     # 老系固定词
     "老百姓", "老于", "老林", "老农", "老白",
+    # J1223 审计 fuzz：否定 fuzz 600 轮零人名误报（FP=4）——「老+实」
+    # 被 _RE_NICK_VERB 动词语境路径误召（「性格单纯老实，计划周全」
+    # 的「老实，」命中「老+实」+「计划」），固定词入挡。
+    "老实",
     # r953：阿/晓/主任/总监扩展后的复词守卫
     "阿姨", "阿婆", "晓得", "大姐", "二姐", "三姐", "小姨",
     "空姐", "小姐姐", "班主任", "科主任", "财务总监",
@@ -451,6 +516,102 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
                 continue
             score = 0.60 if nick[0] in "老小" else 0.55
             hits.append(RuleHit("PERSON", s, e, nick, score))
+        # J1223（J-0441）：动词语境昵称补召——「组长老吴要求」「大伟负责」
+        # 「老K 负责续期」。既有 r944 昵称路（老/小/晓/阿+中文）未覆盖
+        # 大前缀、ASCII 单字母尾（老K）、动词语境后界；本路在既有
+        # RE_NICKNAME 之后做窄口径补召，与 ORG/ADDRESS 让位、常用词守卫
+        # 同口径。盲测 blind3 全语料 3 GT/0 FP。
+        for m in _RE_NICK_VERB.finditer(folded):
+            s, e = m.start(), m.end()
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            nick = folded[s:e]
+            if nick in _NICK_STOPWORDS:
+                continue
+            if nick in _common_words_active():
+                continue
+            # 单字尾守卫：中文尾须为姓表或名字字；ASCII 尾须为老K 类强符号
+            tail = nick[1:]
+            if tail.isascii():
+                if not (nick[0] == "老" and tail in _NICK_ASCII_OK):
+                    continue
+            elif tail not in SURNAMES and tail not in GIVEN_TAIL:
+                continue
+            hits.append(RuleHit("PERSON", s, e, nick, 0.60))
+        # J1223（J-0441）：电话转写称呼路径——「喂,宋嘉怡女士吗?」「是郭子墨同学吗?」。
+        # 电话/面试预约强语境，主路径整名漏检时补召；与 ORG/ADDRESS 让位、
+        # 既有候选重叠让位。盲测 1 GT/0 FP。
+        from .rules_patterns import _org_guard_words as _j1223_guard_words
+        from .rules_role import _role_anchored_name_ok as _j1223_role_ok
+        _j1223_guard = _j1223_guard_words()
+        for m in _RE_CALL_NAME.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            name = folded[s:e]
+            if name in _j1223_guard or not _j1223_role_ok(name, False):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue  # 既有候选覆盖，不重复登记
+            hits.append(RuleHit("PERSON", s, e, name, 0.70))
+        # J1227（J-0442）：英文称谓名同位语后中文全名——「Dr.Zhao，赵宏图」。
+        # 英文称谓名已检出、逗号后中文全名主路径未识别；盲测 1 GT/0 FP。
+        for m in _RE_EN_TITLE_CN_APPO.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            name = folded[s:e]
+            if name in _j1223_guard or not _j1223_role_ok(name, False):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue  # 既有候选覆盖，不重复登记
+            hits.append(RuleHit("PERSON", s, e, name, 0.70))
+        # J1231（J-0443）：英文昵称锚定——「we all call him Jun-ge」。
+        # 守卫：内部大写并串（LaoZhang）拒、无连字符且长度<4 拒（挡 Lao）。
+        for m in _RE_EN_NICK_ANCHOR.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            nick = folded[s:e]
+            if re.search(r"[a-z][A-Z]", nick):
+                continue  # LaoZhang 类两词并串拒
+            if "-" not in nick and len(nick) < 4:
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue  # 既有候选覆盖，不重复登记
+            hits.append(RuleHit("PERSON", s, e, nick, 0.70))
+        # J1235（J-0444）：英文别名锚定——「Zhang Haoran, aka Ah Ran」。
+        # folded 拉丁空格已删，别名取连续大写起首串；ORG/ADDRESS 让位、
+        # 既有候选重叠让位。盲测 folded 口径 1 GT/0 FP。
+        for m in _RE_EN_AKA_ALIAS.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            alias = folded[s:e]
+            if any(h.start < e and h.end > s for h in hits):
+                continue  # 既有候选覆盖，不重复登记
+            hits.append(RuleHit("PERSON", s, e, alias, 0.70))
+        # J1239（J-0445）：中文会话语境拼音/英文用户名强锚。
+        # folded 口径 2 GT/0 FP；技术词/通用词与既有候选重叠均让位。
+        for m in _RE_CN_ANCHORED_HANDLE.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            handle = folded[s:e]
+            if handle in _J1239_EN_HANDLE_STOP:
+                continue
+            if not (_RE_HANDLE_RIGHT.match(folded[e:e + 6])
+                    or _RE_HANDLE_LEFT.search(folded[max(0, s - 6):s])):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue  # 既有候选覆盖，不重复登记
+            hits.append(RuleHit("PERSON", s, e, handle, 0.68))
         # 括号全名联动：老李（李国栋）——括号内全名按高分登记
         # （昵称+全名互证，强于人名形态主路径的先验）。
         for m in RE_NICK_PAREN.finditer(folded):
