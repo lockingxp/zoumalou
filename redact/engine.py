@@ -1348,6 +1348,16 @@ class RedactionEngine:
         self._add_known_person_spans(folded, mapping, spans)
         # J-0341（Veil apply 小写通道）：已登记英文人名的小写形态补替换
         self._add_known_person_lower_spans(folded, mapping, spans)
+        # J1227（J-0442）：同文中文全名→名段简称补召——全名已检出、名段简称
+        # （陈思远→思远、宋嘉怡→嘉怡）无姓氏被校验双拒；复用全名假名尾切片。
+        self._add_cn_person_given_short_spans(folded, mapping, spans)
+        # J1231（J-0443）：小写简称(全名)括注补召——「xm(Xiaoming)」，短名
+        # 须为全名字母子序列、复用全名假名首段切片。
+        self._add_en_short_paren_spans(folded, mapping, spans)
+        # J1239（J-0445）：同文「姓+名」英文全名→首词拼音姓裸形补召
+        # （Tang Hao ... QY says Tang made...），raw 真词界派生，复用全名
+        # 假名首字同源切片。
+        self._add_en_pinyin_surname_raw_spans(folded, mapping, spans)
         # r013：已知 ORG/ADDRESS 键字面召回——长实体识别边界不稳定时
         # （超长机构名被 ADDRESS 认走中段、首尾源明文残留），按映射表
         # 已有键补召并让长键覆盖局部误切（详见 _add_known_org_spans）。
@@ -1902,6 +1912,209 @@ class RedactionEngine:
                 bucket = self.detected.setdefault("PERSON", [])
                 if len(bucket) < 200:
                     bucket.append((plain, v, "known_lower", 1.0))
+
+    def _add_cn_person_given_short_spans(self, folded: "FoldedText", mapping,
+                                         spans: List[Span]) -> None:
+        """J1227（J-0442）：同文中文全名→名段简称补召。
+
+        blind3 剩余中文 PERSON 泄漏中，「陈思远…另，思远上月因迟到」
+        「宋嘉怡女士吗?…嘉怡:好的」全名已检出、名段简称（末 2 字）因无
+        姓氏被 `_role_anchored_name_ok` 与 `is_plausible_person_name` 双拒。
+        仅从同文已检出 3~4 字纯 CJK 全名派生末 2 字简称，两字须均在
+        `GIVEN_TAIL`（挡「延迟」类普通词），过机构守卫/常用词，复用全名
+        假名同位尾切片（同源同假值），中文邻接成词即拒。
+        """
+        from .rules_patterns import _org_guard_words
+        from .rules import _common_words_active
+        from .rules_person import GIVEN_TAIL
+        from .textnorm import normalize_for_key
+
+        ff = folded.folded
+        cover = bytearray(len(ff))
+        for _s in spans:
+            if _s.f_end > _s.f_start:
+                cover[_s.f_start:_s.f_end] = b"\x01" * (_s.f_end - _s.f_start)
+        _guard = _org_guard_words()
+        _cw = _common_words_active()
+        plans: dict = {}
+        for sp in spans:
+            if sp.type not in ("PERSON", "OFFICER_NAME"):
+                continue
+            t = sp.text
+            if not (3 <= len(t) <= 4
+                    and all("\u4e00" <= ch <= "\u9fff" for ch in t)):
+                continue
+            short = t[-2:]
+            if short in _guard or short in _cw:
+                continue
+            if not all(ch in GIVEN_TAIL for ch in short):
+                continue
+            full_fake = mapping.entries.get((sp.type, normalize_for_key(t)))
+            if not full_fake or len(full_fake) != len(t):
+                continue
+            slice_v = full_fake[-2:]
+            if len(slice_v) != 2 or slice_v == short:
+                continue
+            plans.setdefault(short, slice_v)
+        if not plans:
+            return
+        for short, slice_v in sorted(plans.items(), key=lambda kv: -len(kv[0])):
+            hits = []
+            start = 0
+            while True:
+                pos = ff.find(short, start)
+                if pos < 0:
+                    break
+                start = pos + 1
+                if cover.find(1, pos, pos + 2) != -1:
+                    continue
+                # 中文邻接成词守卫（与预检同口径）
+                if pos > 0 and "\u4e00" <= ff[pos - 1] <= "\u9fff":
+                    lb = ff[pos - 1] + short[0]
+                    if lb in _guard or lb in _cw:
+                        continue
+                if pos + 2 < len(ff) and "\u4e00" <= ff[pos + 2] <= "\u9fff":
+                    rb = short[-1] + ff[pos + 2]
+                    if rb in _guard or rb in _cw:
+                        continue
+                hits.append(pos)
+            if not hits or not mapping.register_alias("PERSON", short, slice_v):
+                continue
+            for pos in hits:
+                if cover.find(1, pos, pos + 2) != -1:
+                    continue
+                text = ff[pos:pos + 2]
+                raw_s, raw_e = folded.to_raw_span(pos, pos + 2)
+                raw_text = folded.raw[raw_s:raw_e]
+                replacement = self._rebuild(raw_text, slice_v, "PERSON")
+                spans.append(
+                    Span(pos, pos + 2, "PERSON", text, replacement,
+                         "known", 1.0))
+                cover[pos:pos + 2] = b"\x01" * 2
+                self.stats["PERSON"] = self.stats.get("PERSON", 0) + 1
+                bucket = self.detected.setdefault("PERSON", [])
+                if len(bucket) < 200:
+                    bucket.append((short, slice_v, "known", 1.0))
+
+    def _add_en_short_paren_spans(self, folded: "FoldedText", mapping,
+                                  spans: List[Span]) -> None:
+        """J1231（J-0443）：小写简称(全名)括注补召——「xm(Xiaoming)」。
+
+        全名 Xiaoming 已检出、括注前小写简称 xm 未检出；短名须为全名
+        字母子序列（xm ⊂ Xiaoming），复用全名假名首段切片（同源同假值）。
+        盲测 blind3 全语料 1 GT/0 FP。
+        """
+        from .textnorm import normalize_for_key
+
+        ff = folded.folded
+        cover = bytearray(len(ff))
+        for _s in spans:
+            if _s.f_end > _s.f_start:
+                cover[_s.f_start:_s.f_end] = b"\x01" * (_s.f_end - _s.f_start)
+        pat = re.compile(
+            r"(?<![A-Za-z0-9_])([a-z][a-z0-9_.]{1,15})\(([A-Z][a-zA-Z]{1,15})\)")
+        for m in pat.finditer(ff):
+            short = m.group(1)
+            full = m.group(2)
+            fs, fe = m.start(1), m.end(1)
+            if cover.find(1, fs, fe) != -1:
+                continue
+            # 短名须为全名字母子序列（大小写不敏感）
+            it = iter(full.lower())
+            if not all(ch in it for ch in short.lower()):
+                continue
+            full_fake = mapping.entries.get(("PERSON", normalize_for_key(full)))
+            if not full_fake or len(full_fake) < len(short):
+                continue
+            slice_v = full_fake[:len(short)]
+            if len(slice_v) != len(short) or slice_v == short:
+                continue
+            if not mapping.register_alias("PERSON", short, slice_v):
+                continue
+            text = ff[fs:fe]
+            raw_s, raw_e = folded.to_raw_span(fs, fe)
+            raw_text = folded.raw[raw_s:raw_e]
+            replacement = self._rebuild(raw_text, slice_v, "PERSON")
+            spans.append(
+                Span(fs, fe, "PERSON", text, replacement, "known", 1.0))
+            cover[fs:fe] = b"\x01" * (fe - fs)
+            self.stats["PERSON"] = self.stats.get("PERSON", 0) + 1
+            bucket = self.detected.setdefault("PERSON", [])
+            if len(bucket) < 200:
+                bucket.append((short, slice_v, "known", 1.0))
+
+    def _add_en_pinyin_surname_raw_spans(self, folded: "FoldedText", mapping,
+                                         spans: List[Span]) -> None:
+        """J1239（J-0445）：同文英文「姓+名」全名→首词拼音姓裸形 raw 词界补召。
+
+        blind3 剩余 PERSON 泄漏中「Tang Hao ... QY says Tang made repeated
+        remarks」「Tang Rui ... call Tang on 0571」「Sun Yan ... Sun laoshi」
+        全名已检出、裸姓漏脱；folded 删拉丁空格致英文词粘连，必须在 raw
+        真空格词界派生与补召，复用全名假名首字同源切片。盲测 3 GT/0 FP。
+        """
+        from .rules_person_scan import _J1239_PINYIN_SURNAMES
+        from .rules_patterns import _org_guard_words
+        from .textnorm import normalize_for_key
+
+        ff = folded.folded
+        raw = folded.raw
+        cover = bytearray(len(ff))
+        for _s in spans:
+            if _s.f_end > _s.f_start:
+                cover[_s.f_start:_s.f_end] = b"\x01" * (_s.f_end - _s.f_start)
+        _guard = _org_guard_words()
+        plans: dict = {}
+        for sp in spans:
+            if sp.type != "PERSON":
+                continue
+            rs, re_ = folded.to_raw_span(sp.f_start, sp.f_end)
+            m = re.fullmatch(r"([A-Z][a-z]{1,12}) ([A-Z][a-z]{1,15})",
+                             raw[rs:re_])
+            if not m:
+                continue
+            surname = m.group(1)
+            if (surname not in _J1239_PINYIN_SURNAMES
+                    or surname in _guard or surname.lower() in _guard):
+                continue
+            P = strip_separators(sp.text)
+            full_fake = mapping.entries.get(("PERSON", normalize_for_key(P)))
+            if not full_fake or len(full_fake) < len(surname):
+                continue
+            # 假名按原文折叠长度生成（TangHao→WyypXyq），同源同长度切片
+            slice_v = full_fake[:len(surname)]
+            if len(slice_v) != len(surname) or slice_v == surname:
+                continue
+            plans.setdefault(surname, slice_v)
+        if not plans:
+            return
+        for surname, slice_v in sorted(plans.items(), key=lambda kv: -len(kv[0])):
+            pat = re.compile(
+                r"(?<![A-Za-z0-9])" + re.escape(surname) + r"(?![A-Za-z0-9])")
+            hits = []
+            for m in pat.finditer(raw):
+                ms, me = m.span()
+                if ms > 0 and raw[ms - 1] in ".@:/+-_":
+                    continue
+                if me < len(raw) and raw[me] in ".@:/+-_":
+                    continue
+                fs, fe = folded.from_raw_span(ms, me)
+                if fe <= fs or cover.find(1, fs, fe) != -1:
+                    continue
+                hits.append((fs, fe, raw[ms:me]))
+            # 仅有真实补召位置才登记别名（J1219 审计根治，防幽灵键）
+            if not hits or not mapping.register_alias("PERSON", surname, slice_v):
+                continue
+            for fs, fe, raw_text in hits:
+                if cover.find(1, fs, fe) != -1:
+                    continue
+                replacement = self._rebuild(raw_text, slice_v, "PERSON")
+                spans.append(
+                    Span(fs, fe, "PERSON", ff[fs:fe], replacement, "known", 1.0))
+                cover[fs:fe] = b"\x01" * (fe - fs)
+                self.stats["PERSON"] = self.stats.get("PERSON", 0) + 1
+                bucket = self.detected.setdefault("PERSON", [])
+                if len(bucket) < 200:
+                    bucket.append((surname, slice_v, "known", 1.0))
 
     def _add_latin_org_raw_spans(self, folded: "FoldedText", mapping,
                                  spans: List[Span]) -> None:
