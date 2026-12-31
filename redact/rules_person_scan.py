@@ -156,6 +156,57 @@ _RE_DOT_INITIALS = re.compile(
 _J1267_DOT_INITIALS_STOP = frozenset((
     "a.m.", "p.m.", "u.s.", "u.k.", "e.g.", "i.e.", "etc.", "vs.",
 ))
+# J1271（J-0453）：主语位大写缩写 + 动词——「ZYT has the ACME creds」。
+# folded 删空格后为「ZYThasthe」，[A-Z]{2,3} 后须紧跟动词词干；
+# 左界仅排除字母防截尾，复用 _EN_ANCHOR_INITIALS_STOP 挡 IT/HR/PR 等
+# 技术缩写（「IT has」不召）。预检 _j1270_precheck_v2.py 1 GT/0 FP。
+_RE_SUBJECT_INITIALS = re.compile(
+    r"(?<![A-Za-z])([A-Z]{2,3})"
+    r"(?:has|have|will|sent|sends?|said|told|joined|updated|reviews?|"
+    r"approves?|covers?|owns?|holds?|needs|starts|asked|can|could)"
+)
+# J1279（J-0455）：中文班次词 + 小写缩写 handle——「夜班 zhx」排班表。
+# folded 删空格后为「夜班zhx。」；班次词强结构锚 + 小写 token 独立边界，
+# 停用表挡常见英文/医疗缩写（am/pm/icu 等）。预检 _j1279_precheck.py 1 GT/0 FP。
+_RE_SHIFT_LOWER_HANDLE = re.compile(
+    r"(?:夜班|白班|值班|早班|中班|晚班)([a-z]{2,6})(?![A-Za-z0-9])"
+)
+_J1279_SHIFT_HANDLE_STOP = frozenset((
+    "am", "pm", "icu", "ccu", "er", "or", "rn", "dr", "hr", "ct", "mri",
+    "ecg", "pcr", "cpr", "iv", "po", "prn", "stat", "opd", "ipd", "ward",
+    "ok", "go", "no", "id", "it", "on", "off", "day", "night",
+))
+# J1295（J-0438 收敛）：英文「名+单字母缩写点」——「Oleg K.」「Liam P.」。
+# folded 删拉丁空格后为「OlegK.」；停用表挡 Room B. / Ward 3 / Floor 类楼栋缩写。
+# 预检 _j1295_precheck_v5.py 1 GT/0 FP。
+_RE_GIVEN_INITIAL_DOT = re.compile(r"((?:[A-Z][a-z]{2,14})[A-Z]\.)")
+_J1295_GIVEN_INITIAL_STOP = frozenset((
+    "Room", "Floor", "Building", "Suite", "Unit", "Block", "Gate", "Area",
+    "Zone", "Class", "Grade", "Type", "Level", "Phase", "Step", "Page",
+    "Section", "Table", "Figure", "Appendix", "Exhibit", "Case", "Part",
+    "Chapter", "Meeting", "Ward", "Bed", "Test", "Plan", "Tier", "Stage",
+    "Group", "Team", "Site", "Bank", "Point",
+))
+# J1295（J-0438 收敛）：英文介词 + 大写拼音姓——「per Liu.」「to Wang:」。
+# folded 无空格（perLiu），候选须在拼音姓表内、右侧为标点或行尾。预检 1 GT/0 FP。
+_RE_PREP_PINYIN_SURNAME = re.compile(
+    r"(?:by|from|per|to|for|cc|with)([A-Z][a-z]{2,12})(?=[.,;:)）]|$)"
+)
+# J1295（J-0438 收敛）：中文会话锚 + 大写拼音名——「Redis 那边 Xiaoli 说」。
+# 与 J1239 小写 handle 路互为正交（大小写起首不同）。预检 1 GT/0 FP；
+# 技术产品/品牌名停用表挡「那边 Redis 说」类误召（实测盲测外风险）。
+_RE_CN_ANCHOR_LATIN_NAME = re.compile(
+    r"(?:那边|找|由|让|跟|和|问|叫|通知|联系)([A-Z][a-z]{2,12})"
+    r"(?=说|表示|认为|负责|确认|来|进|已|会)"
+)
+_J1295_LATIN_NAME_STOP = frozenset((
+    "Redis", "Kafka", "Docker", "Nginx", "Oracle", "Python", "Java", "Slack",
+    "Teams", "GitHub", "Jenkins", "Postgres", "Mongo", "Linux", "Windows",
+    "Excel", "Word", "Google", "Chrome", "Apple", "Amazon", "Azure",
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    "January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December", "Legal", "Finance", "Admin",
+))
 _EN_ANCHOR_INITIALS_STOP = frozenset((
     "MRN", "DRG", "ID", "HR", "IT", "R2", "SLA", "API", "KPI", "CEO", "CFO",
     "COO", "CTO", "VP", "PM", "QA", "PR", "HRBP", "OR", "ER", "ICU", "CCU",
@@ -350,6 +401,10 @@ PERSON_NOT_NAMES = frozenset({
     # 地名/机构简称（blind3 实测：卫健委 NER 误标 PERSON 后 known 传播）
     "中国", "北京", "上海", "广东", "深圳", "杭州", "江苏", "浙江",
     "卫健委",
+    # J1283（J1282 噪声残留根治）：个体户字号后缀「商行」——「…延平区
+    # 单遵责百货商行、王秀兰」被切出 PERSON（规则路「商」姓+「行」名 0.7），
+    # 纯机构后缀词不是人名。
+    "商行",
     # 对话/礼貌用语（blind3 实测：你好 rule+known 双命中）
     "你好", "您好",
     # 跨词切片实测值（J1143）：bigram 守卫因真名右邻成词面过大
@@ -700,6 +755,67 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
             if any(h.start < e and h.end > s for h in hits):
                 continue
             hits.append(RuleHit("PERSON", s, e, _ini, 0.68))
+        # J1271（J-0453）：主语位大写缩写 + 动词（预检 1 GT/0 FP）。
+        for m in _RE_SUBJECT_INITIALS.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _ini = folded[s:e]
+            if _ini in _EN_ANCHOR_INITIALS_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _ini, 0.66))
+        # J1279（J-0455）：中文班次词 + 小写缩写 handle（预检 1 GT/0 FP）。
+        for m in _RE_SHIFT_LOWER_HANDLE.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _handle = folded[s:e]
+            if _handle in _J1279_SHIFT_HANDLE_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _handle, 0.68))
+        # J1295（J-0438 收敛）：名+单字母缩写点「Oleg K.」（预检 1 GT/0 FP）。
+        for m in _RE_GIVEN_INITIAL_DOT.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _val = folded[s:e]
+            _head = _val[:len(_val) - 2]
+            if _head in _J1295_GIVEN_INITIAL_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _val, 0.68))
+        # J1295（J-0438 收敛）：介词 + 大写拼音姓「per Liu.」（预检 1 GT/0 FP）。
+        for m in _RE_PREP_PINYIN_SURNAME.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _sur = folded[s:e]
+            if _sur not in _J1239_PINYIN_SURNAMES:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _sur, 0.68))
+        # J1295（J-0438 收敛）：中文锚 + 大写拼音名「那边 Xiaoli 说」（预检 1 GT/0 FP）。
+        for m in _RE_CN_ANCHOR_LATIN_NAME.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _nm = folded[s:e]
+            if _nm in _J1295_LATIN_NAME_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _nm, 0.68))
         # 括号全名联动：老李（李国栋）——括号内全名按高分登记
         # （昵称+全名互证，强于人名形态主路径的先验）。
         for m in RE_NICK_PAREN.finditer(folded):

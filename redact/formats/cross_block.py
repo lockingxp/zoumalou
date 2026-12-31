@@ -38,6 +38,37 @@ _STRUCT_WORDS = frozenset({
     "处理", "决定", "报告", "笔录", "审批", "意见", "告知", "公示",
 })
 
+# J1291（J1290 噪声残留根治）：表格「标签单元格｜值单元格」跨块拼接时，拼接
+# 候选的左侧片段常是标签词本身或后缀（「拍摄地点或方位」的「方位」、
+# 「当 事 人」的「人」）。这类片段不是实体前半截：跨块替换既改坏标签文字
+# （方位→江城、当事人→当事京），又经临时映射生成不入主表的复合假名（内含
+# 保留结构词「化肥经销部」），审计把该结构词误报为残留（J1290 case_bundle
+# 两例）。块尾以这些标签词收尾且左侧片段是其后缀/以之结尾 → 判标签残片。
+_LABEL_TAIL_WORDS = frozenset({
+    "方位", "地点", "时间", "日期", "事由", "案由", "名称", "姓名", "单位",
+    "地址", "住址", "电话", "备注", "说明", "内容", "金额", "数量", "单价",
+    "型号", "规格", "序号", "签字", "盖章", "意见", "结果", "依据", "来源",
+    "编号", "类别", "范围", "方式", "期限", "当事人", "法定代表人", "负责人",
+    "经营者", "执法人员", "见证人", "拍摄人", "拍摄时间", "拍摄地点",
+    "证明目的", "受送达人", "被检查单位", "被询问人", "联系电话", "联系地址",
+    "身份证号", "证件号码", "统一社会信用代码", "职务", "职业", "民族",
+    "性别", "出生日期", "工作单位", "住所", "送达地址", "邮政编码",
+    "电子邮箱", "开户银行", "银行账号", "户名", "项目", "标段", "包号",
+    "成交金额", "预算金额", "合同金额", "评审专家", "采购人", "代理机构",
+    "供应商", "中标人", "联系人", "联系方式", "传真", "网址", "邮箱", "页",
+})
+
+
+def _label_fragment(left_txt: str, tail_plain: str) -> bool:
+    """块尾标签词残片判定（J1291）：左侧片段是块尾标签词的后缀或以之结尾。"""
+    if not left_txt:
+        return False
+    for w in _LABEL_TAIL_WORDS:
+        if tail_plain.endswith(w) and (w.endswith(left_txt)
+                                       or left_txt.endswith(w)):
+            return True
+    return False
+
 
 def stitch_spans(folded_a: FoldedText, folded_b: FoldedText,
                  engine, mapping, window: int = 16
@@ -105,6 +136,9 @@ def stitch_spans(folded_a: FoldedText, folded_b: FoldedText,
         if (left_txt in _STRUCT_WORDS or right_txt in _STRUCT_WORDS
                 or left_txt.endswith(("名称", "文书", "企业", "案件", "字号"))
                 or right_txt.startswith(("名称", "文书", "企业", "案件"))):
+            continue
+        # J1291：左侧片段是块尾标签词后缀（方位/人/名称…）→ 标签残片非实体
+        if _label_fragment(left_txt, strip_separators(ta[-12:])):
             continue
         # 块尾若落在公文标签词内部（「案件名|称」「企业名|称」「文书名|称」
         # 「字号名|称」「单位名|称」），跨界候选是标签碎片不是实体。

@@ -102,6 +102,11 @@ def ner_degraded_segments() -> int:
     return _NER_DEGRADED_SEGMENTS
 
 
+# J1283（J1282 噪声残留根治）：纯机构后缀词成员集（商行/经营部/超市…），
+# NER PERSON 候选整词落入即拒（见 find 内 NER 过滤块）。
+_ORG_SUFFIX_MEMBER = frozenset(ORG_SUFFIXES)
+
+
 def reset_ner_degraded() -> None:
     """清零 NER 降级计数（每次批处理开始时调用）。"""
     global _NER_DEGRADED_SEGMENTS
@@ -699,6 +704,13 @@ class RedactionEngine:
                     # 「第…条」形态）。
                     if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
                             and _RE_LAW_ARTICLE.fullmatch(_plain):
+                        continue
+                    # J1283（J1282 噪声残留根治）：tagger 把个体户字号后缀
+                    # 「商行」单独标 PERSON（「…百货商行、王秀兰」0.92），
+                    # 建键后跨文件撞击他文「商行」产生残留（噪声 J1282
+                    # batch-08）。纯机构后缀词不是人名，NER 路一律拒收。
+                    if etype in ("PERSON", "OFFICER_NAME", "JUDICIAL_NAME") \
+                            and _plain in _ORG_SUFFIX_MEMBER:
                         continue
                     if etype in ("ORG", "ADDRESS") and (
                             # R968：≥3 字用三表并集；2 字只查静态表——

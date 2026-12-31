@@ -10,6 +10,7 @@ from typing import Callable, List
 from .rules_base import RuleHit
 from .rules_patterns import (
     RE_EMAIL,
+    RE_BARE_DOMAIN_CN,
     RE_IP,
     RE_PHONE_400,
     RE_PHONE_INTL,
@@ -73,6 +74,13 @@ def match_contact(folded: str, cfg, enabled, has_digit, has_cn_run, add: Callabl
                 if "\n" not in folded[_s:_e]:
                     continue  # 连续形态主路径已收，只补跨行
                 hits.append(RuleHit("URL", _s, _e, _m.group(), 0.90))
+
+    # J1287（J1286 噪声残留根治）：裸域名（无协议头/www）挂 URL 族，0.85 让位
+    # 完整 URL（0.90）。仅中国机构/企业域后缀，左界排除 @ . _ - /，不侵入邮箱域
+    # 与 URL 内部；门控 ".cn" 子串避开绝大多数无域名的文档。
+    if "URL" in enabled and "cn" in folded.lower():
+        for m in RE_BARE_DOMAIN_CN.finditer(folded):
+            add("URL", m, 0.85)
 
     # --- IP 地址：格式合法 + 上下文词（防软件版本号 2.3.1.4 误伤）
     if has_digit and "IP_ADDR" in enabled:
