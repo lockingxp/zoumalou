@@ -338,6 +338,22 @@ def _scan_foreign_person_names_en(masked: str):
             i += 1
 
 
+# J1317（blind3 误伤治理）：英文地名 0.50 打断器地址语境门控。
+# 实证（blind3 门控后误伤 43→36，剔除 7 条）：该路原无条件发射——「Shanghai office」
+# 「English language」「Hangzhou Internet Court」「CIETAC Shanghai」等非地址
+# 语境被替换为 ORG 假名。门控：仅当地名处于地址上下文（前 50 字符含地址
+# 词且含数字）且后 30 字符非机构词（Court/Hospital/…）时保留；
+# 地址语境（Room 1402…Beijing / 88 Jinqiao Rd…Shanghai）全部保留，
+# 盲测 ADDRESS 泄漏零回归。
+_EN_PLACE_ADDR_HINT = re.compile(
+    r"(?i:address|room|apt|flat|floor|building|bldg|block|tower|"
+    r"road|street|avenue|lane|drive|boulevard|blvd|plaza)")
+_EN_PLACE_INST_AFTER = re.compile(
+    r"Court|Hospital|University|College|Institute|Commission|Committee|"
+    r"Bureau|Department|Ministry|Government|Council|School|Exchange|"
+    r"Association|Foundation|Bank|Arbitration")
+
+
 def _scan_foreign_place_names_en(masked: str):
     """r150：扫描外国地名英文原文（词典命中即产出 ORG span）。
 
@@ -501,6 +517,8 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
     # 专属检测路，全靠城市名命中打断 GT 串防漏脱（移除实测 ADDRESS +3、
     # ORG +4 漏脱回归）。降分让位一切真候选；PERSON 路含地名词守卫
     # （engine _EN_PLACE_NAMES_LOWER）防误判人名。
+    # J1317：降分保留后仍占「误伤」统计（10 条）——加地址语境门控，
+    # 非地址语境（机构名/办公地/语种/仲裁地）不再发射。
     en_place_covered = set()
     for s, e, seg in _scan_foreign_place_names_en(masked):
         if PLACEHOLDER in seg:
@@ -508,6 +526,13 @@ def _scan_persons(folded: str, exclude: "Iterable[Tuple[int, int]]" = None,
         if cover_p.find(_ONE, s, e) != -1:
             continue
         if cover_e.find(_ONE, s, e) != -1:
+            continue
+        _pre = masked[max(0, s - 50):s]
+        _post = masked[e:e + 30]
+        if not (_EN_PLACE_ADDR_HINT.search(_pre)
+                and any(ch.isdigit() for ch in _pre)):
+            continue
+        if _EN_PLACE_INST_AFTER.search(_post):
             continue
         hits.append(RuleHit("ORG", s, e, seg, 0.50))
         en_place_covered.update(range(s, e))

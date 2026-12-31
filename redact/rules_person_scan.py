@@ -207,6 +207,43 @@ _J1295_LATIN_NAME_STOP = frozenset((
     "January", "February", "March", "April", "May", "June", "July", "August",
     "September", "October", "November", "December", "Legal", "Finance", "Admin",
 ))
+# J1299（J-1298 盲测 PERSON 泄漏收敛）：2 字拼音姓 + 介词 / 问答发言人 / 括号昵称。
+# folded 删空格致「to Xu in」成「toXuin」——右界无法用空白判定，改用
+# 「介词 + 2 字拼音姓 + 标点/句尾/常见后置连接词」且姓须属 2 字表。预检 1 GT/0 FP。
+_J1299_TWO_LETTER_SURNAMES = frozenset((
+    "Xu", "Li", "Lu", "He", "Hu", "Wu", "Ye", "Yu", "Fu", "Gu", "Ji", "Ke",
+    "Mu", "Ni", "Ou", "Pu", "Qi", "Qu", "Ru", "Si", "Su", "Tu", "Xi", "Ya",
+))
+_RE_PREP_2CHAR_SURNAME = re.compile(
+    r"(?:by|from|per|to|for|cc|with)([A-Z][a-z])"
+    r"(?=[.,;:)）]|$|(?:in|at|on|of|to|for|with|from|and|or|is|was|will|has|had|as)(?![a-z]))"
+)
+# 问答发言人标签「? Li:」：问号后紧跟大写 2 字拼音姓 + 冒号。预检 1 GT/0 FP。
+_RE_QA_SPEAKER_SURNAME = re.compile(r"[?？]([A-Z][a-z]{1,12}):")
+# 括号内「名,'昵称',」：主规则 _RE_EN_QUOTED_NICK 需同括号已有 PERSON 命中，
+# 但规则路先于 NER，而「Xu Tianyi (Tianyi,'Ty',…)」的 Tianyi 由 NER 给出，
+# 规则路无锚；改以「括号首词 Title-case + 逗号 + 引号短昵称 + 逗号」结构锚。
+# 预检 1 GT/0 FP。
+_RE_PAREN_NICK_NAME = re.compile(
+    r"[（(]([A-Z][a-z]{2,14}),['\"]([A-Z][A-Za-z-]{1,10})['\"][,，]"
+)
+# J1309（J-0457）：行尾英文签名小写 handle——句末标点 + 破折号 + 小写 token
+# 到文末（「… on Wednesday. - lchen」folded 成「…Wednesday.-lchen」）。
+# folded 已删空格，破折号保留；停用表挡常见英文词/签名词，预检 1 GT/0 FP。
+_RE_SIG_TAIL_HANDLE = re.compile(r"[.!?][-–—]([a-z][a-z0-9._-]{2,15})\s*$")
+_J1309_SIG_HANDLE_STOP = frozenset((
+    "the", "and", "for", "not", "but", "you", "all", "any", "can", "had",
+    "her", "was", "one", "our", "out", "day", "get", "has", "him", "his",
+    "how", "man", "new", "now", "old", "see", "two", "way", "who", "boy",
+    "did", "its", "let", "put", "say", "she", "too", "use", "etc", "via",
+    "yes", "end", "fin", "nil", "none", "null", "thanks", "thank",
+    "regards", "best", "cheers", "sent", "from", "with", "this", "that",
+    "they", "them", "then", "than", "there", "their", "will", "would",
+    "could", "should", "about", "above", "after", "again", "against",
+    "because", "before", "being", "below", "between", "both", "during",
+    "each", "few", "more", "most", "other", "some", "such", "only", "own",
+    "same", "very", "just", "into", "over", "under",
+))
 _EN_ANCHOR_INITIALS_STOP = frozenset((
     "MRN", "DRG", "ID", "HR", "IT", "R2", "SLA", "API", "KPI", "CEO", "CFO",
     "COO", "CTO", "VP", "PM", "QA", "PR", "HRBP", "OR", "ER", "ICU", "CCU",
@@ -816,6 +853,53 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
             if any(h.start < e and h.end > s for h in hits):
                 continue
             hits.append(RuleHit("PERSON", s, e, _nm, 0.68))
+        # J1299（J-1298 盲测 PERSON 泄漏收敛）：介词 + 2 字拼音姓「to Xu in」（预检 1 GT/0 FP）。
+        for m in _RE_PREP_2CHAR_SURNAME.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _sur = folded[s:e]
+            if _sur not in _J1299_TWO_LETTER_SURNAMES:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _sur, 0.68))
+        # J1299：问答发言人标签「? Li:」（预检 1 GT/0 FP）。
+        for m in _RE_QA_SPEAKER_SURNAME.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _spk = folded[s:e]
+            if _spk not in _J1299_TWO_LETTER_SURNAMES:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _spk, 0.68))
+        # J1299：括号内「名,'昵称'」结构锚——「(Tianyi,'Ty',Slack@ty.xu)」（预检 1 GT/0 FP）。
+        for m in _RE_PAREN_NICK_NAME.finditer(folded):
+            s, e = m.start(2), m.end(2)
+            _nk = folded[s:e]
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _nk, 0.68))
+        # J1309（J-0457）：行尾英文签名小写 handle——「… on Wednesday. - lchen」
+        # folded 成「…Wednesday.-lchen」（预检 1 GT/0 FP）。
+        for m in _RE_SIG_TAIL_HANDLE.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _sig = folded[s:e]
+            if _sig in _J1309_SIG_HANDLE_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _sig, 0.68))
         # 括号全名联动：老李（李国栋）——括号内全名按高分登记
         # （昵称+全名互证，强于人名形态主路径的先验）。
         for m in RE_NICK_PAREN.finditer(folded):
