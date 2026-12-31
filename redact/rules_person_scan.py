@@ -137,6 +137,25 @@ _RE_EN_QUOTED_NICK = re.compile(
 _RE_ATTENDEE_INITIALS = re.compile(
     r"(?:Present|Attendees?):[^\n]{0,120}?,([A-Z]{2,3})(?=[,.])"
 )
+# J1263（J-0451）：管道表格行内点号小写 handle——「| ouyang.k |」；
+# folded 删拉丁空格后为「|ouyang.k|」，两侧管道符强界 + 技术词停用表。
+_RE_PIPE_DOT_HANDLE = re.compile(r"\|([a-z]{2,12}\.[a-z]{1,12})\|")
+_J1263_HANDLE_STOP = frozenset((
+    "example.com", "localhost.local", "test.user", "api.v1", "app.v1",
+    "config.json", "read.me", "setup.py", "requirements.txt",
+))
+# J1267（J-0452）：点名首字母缩写——「L.Z.」「J.K.」「J.K. Huang」。
+# [A-Z]\. 重复 2~3 次。folded 删空格后点号保留，左右界均不可用字母断言：
+# 右界「L.Z.inthe」「J.K.Huang」后接大小写均须放行（模式自身遇非点号
+# 自然停止）；左界「byJ.K.」「withJ.K.」小写前接须放行，仅排除大写
+# 前接防「ABC.D.E.」截尾。与 r953「缩写名不接」守卫不同
+# （带点首字母缩写 vs 直接缩写名）。
+_RE_DOT_INITIALS = re.compile(
+    r"(?<![A-Z])((?:[A-Z]\.){2,3})"
+)
+_J1267_DOT_INITIALS_STOP = frozenset((
+    "a.m.", "p.m.", "u.s.", "u.k.", "e.g.", "i.e.", "etc.", "vs.",
+))
 _EN_ANCHOR_INITIALS_STOP = frozenset((
     "MRN", "DRG", "ID", "HR", "IT", "R2", "SLA", "API", "KPI", "CEO", "CFO",
     "COO", "CTO", "VP", "PM", "QA", "PR", "HRBP", "OR", "ER", "ICU", "CCU",
@@ -650,6 +669,30 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
             s, e = m.start(1), m.end(1)
             _ini = folded[s:e]
             if _ini in _EN_ANCHOR_INITIALS_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _ini, 0.68))
+        # J1263（J-0451）：管道表格行点号小写 handle（预检 2 GT/0 FP）。
+        for m in _RE_PIPE_DOT_HANDLE.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _handle = folded[s:e]
+            if _handle in _J1263_HANDLE_STOP:
+                continue
+            if any(not (e <= cs or s >= ce)
+                   for cs, ce in org_ranges + addr_ranges):
+                continue
+            if any(h.start < e and h.end > s for h in hits):
+                continue
+            hits.append(RuleHit("PERSON", s, e, _handle, 0.68))
+        # J1267（J-0452）：点名首字母缩写（预检 3 GT/0 FP）。
+        for m in _RE_DOT_INITIALS.finditer(folded):
+            s, e = m.start(1), m.end(1)
+            _ini = folded[s:e]
+            if _ini.lower() in _J1267_DOT_INITIALS_STOP:
                 continue
             if any(not (e <= cs or s >= ce)
                    for cs, ce in org_ranges + addr_ranges):
