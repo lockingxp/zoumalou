@@ -287,6 +287,22 @@ RE_URL = re.compile(
 )
 
 # IPv4：四段点分；匹配后再过 is_valid_ipv4（每段 0-255、无前导零）
+# J1287（J1286 噪声残留根治）：裸域名（无 http(s):// 或 www. 前缀）——
+# 中文公文常见「来源: yunnan.chinatax.gov.cn」「网址： zfcg.czt.fujian.gov.cn」
+# 形态，RE_URL 前缀门控覆盖不到；auto 档无 tagger 全文漏脱，max_recall 档
+# tagger 仅在前 512 token 内命中首处（超窗处标 EMAIL 碎片被退化守卫丢弃），
+# 同文其余出现全部明文残留。仅收中国机构/企业域后缀（gov/edu/org/com/net/
+# ac/mil .cn），避开 u.dev / java.net / 0700.HK 类代码/行情/版本号误伤面；
+# 左界排除 @ . _ - /（邮箱域、URL 内部、长域名片段），右界排除字母数字连字符。
+RE_BARE_DOMAIN_CN = re.compile(
+    r"(?<![A-Za-z0-9@._\-/])"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+"
+    r"(?:gov|edu|org|com|net|ac|mil)\.cn"
+    r"(?![A-Za-z0-9\-])",
+    re.IGNORECASE,
+)
+
+# IPv4：四段点分；匹配后再过 is_valid_ipv4（每段 0-255、无前导零）
 RE_IP = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 
 # 护照/通行证号：中国普通护照 E+8位；港澳居民来往内地通行证 H(港)/M(澳)+8位；
@@ -1472,6 +1488,7 @@ __all__ = [
     "RE_OFFICER_ID_BARE",
     "RE_EMAIL",
     "RE_URL",
+    "RE_BARE_DOMAIN_CN",
     "RE_IP",
     "RE_PASSPORT",
     "_PASSPORT_CTX",

@@ -66,6 +66,14 @@ _ORG_ABBR_ROLE_EXTRA = frozenset((
     "投保人", "被保险人", "受益人", "当事人名称", "相关方", "各方",
 ))
 
+# J1275（J-0454）：ORG 属格机构——圣名缩写 + 属格「St. Brigid's」。
+# folded 删空格后撇号保留；右界不可用字母断言——「Brigid's):」属格后
+# 紧跟任意字符，'s 自身即强结构界。裸称属格路（Hengtai's）因无法
+# 区分人名属格（Weiming's/Gao's）被误伤否决，留待机构裸称强锚。
+_RE_GEN_ABBR_ORG = re.compile(
+    r"(?<![A-Za-z])((?:St|Dr|Mr|Ms|Mrs|Sr|Jr|Fr)\.\s?[A-Z][A-Za-z]{2,20})'s"
+)
+
 
 @lru_cache(maxsize=1)
 def _org_abbr_guard() -> frozenset:
@@ -495,3 +503,14 @@ def match_org(folded: str, enabled, has_org_suf: bool, legal_protected,
             if any(h.start < _e and h.end > _s for h in hits):
                 continue
             hits.append(RuleHit("ORG", _s, _e, _brand, 0.72))
+
+    # J1275（J-0454）：ORG 属格机构——圣名缩写 + 属格（「St. Brigid's」）。
+    # 缩写点 + 属格为强结构，天然区分人名属格；与既有 ORG/ADDRESS
+    # 命中重叠让位（同 RE_ORG_ABBR 口径）。裸称属格路因人名误伤否决。
+    if "ORG" in enabled:
+        for m in _RE_GEN_ABBR_ORG.finditer(folded):
+            _s, _e = m.start(1), m.end(1)
+            _name = m.group(1)
+            if any(h.start < _e and h.end > _s for h in hits):
+                continue
+            hits.append(RuleHit("ORG", _s, _e, _name, 0.75))

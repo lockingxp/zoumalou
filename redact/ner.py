@@ -244,8 +244,16 @@ def _drop_degenerate_spans(spans: List[Tuple[str, int, int]],
         # 法名「1933年《证券法》」、假名内部片段均被审计误报为残留，
         # 而引擎不脱敏这些非日期形态是正确行为。RE_DATE 规则族全要求
         # 4 位年份，纯数字 ≤3 位不构成任何合法日期形态，tagger 路一律丢弃。
-        if t == "DATE" and len(text) <= 3 and text.isdigit():
-            continue
+        if t == "DATE":
+            _dt = "".join(text.split())
+            if len(_dt) <= 3 and _dt.isdigit():
+                continue
+            # J1283（J1282 噪声残留根治）：tagger 对跨行拆分日期（「19⏎91⏎年
+            # ⏎1⏎月」）只截出无年份前缀的月段「年1月」，归一建键后撞上他文
+            # 「今年1月」产生伪残留（噪声 J1282 batch-06）。合法日期均以年份
+            # 数字起首，以「年」直接开头的片段非日期，tagger 路一律丢弃。
+            if _dt.startswith("年"):
+                continue
         out.append((t, s, e))
     return out
 
