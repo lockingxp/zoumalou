@@ -131,6 +131,11 @@ _ADDR_TOKEN = re.compile(
 _ADDR_LEAD_BLOCK = [
     "处罚决定送达地址为", "送达地址为", "现住址为", "住址为", "地址为",
     "居住地址为", "通讯地址为", "家庭住址为", "户籍地址为", "注册地址为",
+    # J1321（blind3 误伤治理）：地址前导标签词——「通讯地址写的上海市…」
+    # 「材料寄上海市…」「收货地址杭州市…」「送达地址 深圳市…」；仅收窄不扩大，
+    # 剥后为空（纯标签「送达地址」）由 _post_addr 返回 None 自然丢弃。
+    "通讯地址写的", "通讯地址填的", "地址填写的", "地址写的", "地址填的",
+    "收货地址", "收件地址", "邮寄地址", "送货地址", "材料寄", "送达地址",
     "位于", "住在", "居住于", "其住址", "其地址", "其住所", "住所为",
     "其现住址", "其家庭住址",
     # 场所类前导（公文常用「经营场所位于…」「经营场所：…」）
@@ -477,6 +482,14 @@ _ORG_PROSE_HEAD_RE = re.compile(r"(?:全资|控股|参股|近期|拟提请|促�
 # R968：治理词尾——键以治理链词结尾时剥掉再查 PROSE（r963 治理链保留）
 _GOV_TAIL_RE = re.compile(r"(?:监事会|董事会|股东会|股东大会|委员会)$")
 
+# J1313（J-0458）：名内连接词「与」右侧纯后缀豁免的公司制全称白名单——
+# 「甲乙与股份有限公司」整名合法；裸「公司」后缀不放行——J1312 噪声
+# batch-04 残留实证：RE_ORG lazy 把 prose「独立董事不参与公司」「董事会
+# 上与公司」切进键，旧豁免（左侧≥4 字/右侧纯后缀）放行后建键「独立董事
+# 不参与公司」「董事会上与公司」，chunk 提取出短键「董事会」跨文件残留。
+_ORG_CORP_FORM_RIGHT_RE = re.compile(
+    r"^(?:股份)?有限公司$|^有限责任公司$|^集团有限公司$|^集团公司$")
+
 # r956：行业词白名单——真机构名正常成分（「综合行政执法局」类），命中
 # hf 冻结词时豁免。只收机构名高频行业/职能词。
 _ORG_INDUSTRY_OK = frozenset((
@@ -630,17 +643,17 @@ def _org_strip_hygiene_noise(name: str) -> Optional[str]:
         # 人名形态不豁免，照常切分。
         if m.group() == "与":
             left = name[:m.start()]
+            # J1313（J-0458）：右侧为纯后缀时，仅公司制全称（股份/有限/
+            # 集团）放行；裸「公司」不豁免——防 prose「独立董事不参与公司」
+            # 「董事会上与公司」被旧两条件（左≥4 字、右侧纯后缀）放行。
+            _right_pure = bool(_ORG_SUFFIX_TAIL_RE.search(tail)) and not \
+                _ORG_SUFFIX_TAIL_RE.sub("", tail).strip()
+            if _right_pure:
+                if _ORG_CORP_FORM_RIGHT_RE.match(tail):
+                    return name
+                continue
             if len(left) >= 4 or _ORG_SUFFIX_TAIL_RE.search(left):
                 return name
-        # R1095：连接词「与」右侧若是**纯后缀**（「甲乙与股份有限公司」——
-        # 「与」是名内连接词，整名即合法机构），返回整名放行（调用方
-        # _emit_org 以 None=无法救→拒绝，故此处必须显式还整名）。
-        # 仅限「与」——「把/被/将」等真虚词右侧纯后缀（「分11笔把公司」）
-        # 是 prose 噪声，维持 None=拒绝。r470「与济宁市恒丰物流经营部」
-        # 右侧含独立字号，clean_tail 验过照常切分。
-        if m.group() == "与" and _ORG_SUFFIX_TAIL_RE.search(tail) \
-                and not _ORG_SUFFIX_TAIL_RE.sub("", tail).strip():
-            return name
     return None
 
 
