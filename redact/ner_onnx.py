@@ -94,8 +94,11 @@ class OnnxNER:
             if not all(os.path.isfile(p) for p in (model_path, tok_path, cfg_path)):
                 raise FileNotFoundError(f"ONNX NER 模型文件缺失: {self._model_dir}")
 
+            _sess_opt = ort.SessionOptions()
+            _sess_opt.intra_op_num_threads = min(4, os.cpu_count() or 1)
             _session = ort.InferenceSession(
-                model_path, providers=["CPUExecutionProvider"]
+                model_path, sess_options=_sess_opt,
+                providers=["CPUExecutionProvider"]
             )
             _tokenizer = Tokenizer.from_file(tok_path)
             _tokenizer.enable_padding(length=512)

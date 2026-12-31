@@ -755,8 +755,11 @@ class ZhPiiTagger:
             for pre in ("B", "I", "E", "S"):
                 self._type_map[f"{pre}-{lab}"] = typ
 
+        _sess_opt = ort.SessionOptions()
+        _sess_opt.intra_op_num_threads = min(4, os.cpu_count() or 1)
         self._session = ort.InferenceSession(
             os.path.join(snap, "model.int8.onnx"),
+            sess_options=_sess_opt,
             providers=["CPUExecutionProvider"],
         )
         self._tok = Tokenizer.from_file(os.path.join(snap, "tokenizer.json"))
