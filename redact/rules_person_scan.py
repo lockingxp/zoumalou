@@ -616,6 +616,12 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
             nick = folded[s:e]
             if nick in _NICK_STOPWORDS:
                 continue
+            # J1325（J-0461）：主路 PERSON 首字重叠让位——昵称候选首字
+            # 落在同文主路人名候选区间内即跨词切片（「王秀兰女士」的
+            # 「兰女士」：兰∈王秀兰），不是昵称。r452「章同志」截断让位
+            # 整名的形式化；主路无候选时昵称照常命中（李姐/王总类）。
+            if any(h.type == "PERSON" and h.start <= s < h.end for h in hits):
+                continue
             # J-0352（共享池）：称谓分支首字虚词拒——伪名「宁海和」末字
             # 「和」（连词）+ 明文「工程大学」首字「工」（工∈称谓表）拼出
             # 「和工」命中 X称谓 形态（源中无此串，二次脱敏假阳性）。
@@ -642,6 +648,13 @@ def match_person(folded: str, cfg, enabled, hits: List[RuleHit]) -> None:
             # r955 补：候选整体即高频词（「涂料工程施工」的「施工」——
             # 施∈姓+工称谓，词首起点左界守卫够不到）。
             if nick in _HF_DICT_WORDS and nick not in _HF_NAME_OK_WORDS:
+                continue
+            # J1325（J-0461）：右扩高频词守卫——候选与右邻 2 字构成高频
+            # 词典词即跨词切片（「阿司匹林肠溶片」切出「阿司」：阿∈前缀
+            # 昵称表、司∈姓），与左界守卫对称。真人名右邻接词不成 4 字
+            # 词典词，零漏脱代价。
+            if e + 2 <= len(folded) and folded[s:e + 2] in _HF_DICT_WORDS \
+                    and folded[s:e + 2] not in _HF_NAME_OK_WORDS:
                 continue
             score = 0.60 if nick[0] in "老小" else 0.55
             hits.append(RuleHit("PERSON", s, e, nick, score))
