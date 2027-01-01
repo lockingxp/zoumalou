@@ -2160,11 +2160,22 @@ class RedactionEngine:
             if _s.f_end > _s.f_start:
                 cover[_s.f_start:_s.f_end] = b"\x01" * (_s.f_end - _s.f_start)
         raw = folded.raw
+        # J1329（J-0463）：纯英文地名词 ORG 键不跨文件 raw 词界传播——
+        # 地址语境打断器/J1215 brand 别名建键「SHANGHAI」后，本路把
+        # 后续文件非地址语境的 Shanghai/Beijing/Hangzhou（办公地/语种/
+        # 仲裁地）全部拉回（blind3 误伤 5 条实证）。但打断器语义须保留：
+        # 命中点后 30 字符含机构后缀（Hangzhou Lakeside Hospital 类 GT
+        # 串靠地名词命中打断防整体漏脱，blind3 healthcare-en-27 实测
+        # 移除即真泄漏）时放行，非机构语境才跳过——与 J1317 第六路
+        # 语境门控对称。
+        from .rules_role import _EN_PLACE_INST_AFTER as _inst_after
         for (etype, key), value in list(mapping.entries.items()):
             if etype != "ORG" or not key or len(key) < 2:
                 continue
             if not key.isascii() or not value:
                 continue
+            _is_place_key = (key.isalpha()
+                             and key.lower() in _EN_PLACE_NAMES_LOWER)
             # 映射键经 normalize_for_key 大写化（'YUANHE'），raw 保留
             # 原大小写（'Yuanhe'）——检索须忽略大小写才可命中。
             pat = _re.compile(
@@ -2172,6 +2183,8 @@ class RedactionEngine:
                 _re.IGNORECASE)
             for m in pat.finditer(raw):
                 ms, me = m.span()
+                if _is_place_key and not _inst_after.search(raw[me:me + 30]):
+                    continue
                 if ms > 0 and raw[ms - 1] in ".@:/+-":
                     continue
                 if me < len(raw) and raw[me] in ".@:/+-":
@@ -2371,7 +2384,16 @@ class RedactionEngine:
                                else k[1] in _ORG_COMMON_WORD_BLOCK)
                               # R968：PROSE 脏键不召回（「责任人员充分行」
                               # 类——建键各路径防不住时按最终键文本收口）
-                              or _ORG_PROSE_MARK_RE.search(k[1])))]
+                              or _ORG_PROSE_MARK_RE.search(k[1])))
+                # J1329（J-0463）：纯英文地名词 ORG 键不跨文件字面传播——
+                # r947 地址打断器（0.50 地址语境发射）建键「SHANGHAI」后，
+                # known 字面召回把后续文件非地址语境的 Shanghai/Beijing/
+                # Hangzhou（办公地/机构名/仲裁地）全部拉回（blind3 误伤
+                # 5 条实证，conf=1.0 派生）。地名词单发命中留给第六路
+                # 语境门控逐处判定，键不传播、无泄漏代价（这类串不是 GT）。
+                and not (k[0] == "ORG"
+                         and k[1].isascii() and k[1].isalpha()
+                         and k[1].lower() in _EN_PLACE_NAMES_LOWER)]
         # 长键优先：先让超长 key 占位，短键因重叠被跳过
         keys.sort(key=lambda kv: (-len(kv[0]), kv[0]))
         # r013：pattern 缓存——find 逐 run 调用本函数，大文件数千 run ×
